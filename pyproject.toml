@@ -29,8 +29,9 @@ dependencies = [
     "diffrax>=0.6",
     "jax>=0.4",
     "numpy>=2.0",
-    # >=1.15 for `rng=` on scipy.stats.qmc; `seed=` is a deprecated alias (#142).
-    "scipy>=1.15",
+    # >=1.16 for `workers=` on scipy.optimize.least_squares, which hands a whole Jacobian's
+    # points over together (#303); `rng=` on scipy.stats.qmc needs 1.15 (#142).
+    "scipy>=1.16",
 ]
 
 [project.urls]

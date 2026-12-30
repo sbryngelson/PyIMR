@@ -216,8 +216,9 @@ def _rhs(
   #       = [1 + (1 - lam) Rd/c] hB + (R/c) hBdot,
   #
   # with lam = 0 the Keller form and lam = 1 the Herring form. Gilmore is not a member -- it
-  # is Kirkwood-Bethe, lam = 0 with the LOCAL wall sound speed rather than `Cstar` -- so the
-  # two axes below are `lam` and `local`, and the equation of state is the third.
+  # is Kirkwood-Bethe, the lam = 0 terms with the LOCAL wall sound speed rather than `Cstar`
+  # and `(1 - Rd/C)` on `(R/C) hBdot` -- so the two axes below are `lam` and `local`, and the
+  # equation of state is the third.
   #
   # As published, eq. 17 prints `=` where this has `+` between the two left-hand terms, which
   # would leave the equation with two equals signs. The `+` is what reduces to the Keller
@@ -247,10 +248,15 @@ def _rhs(
     M = Rd / Cs
     enthalpy_rate = hH * (Pdot + iWe * Rd / R**2 + Sdot) - Pf8dot
     if order == 1:
-      num = ((1 + (1.0 - lam) * M) * (hB - Pf8) + R / Cs * enthalpy_rate
+      rate_weight, added = R / Cs, acceleration_coefficient * hH / Cs
+      inertia_at_rest = R + added
+      # Kirkwood-Bethe carries `1 - Rd/C` on the enthalpy rate too, and `added` is the part of
+      # that rate proportional to `Rdd`. IMRv2 leaves the factor out (docs/upstream.md).
+      if local: rate_weight, added = (1 - M) * rate_weight, (1 - M) * added
+      num = ((1 + (1.0 - lam) * M) * (hB - Pf8) + rate_weight * enthalpy_rate
              - 1.5 * (1 - (3.0 * lam + 1.0) / 3.0 * M) * Rd**2)
-      den = (1 - (lam + 1.0) * M) * R + acceleration_coefficient * hH / Cs
-      if inertia_only: return den / (R + acceleration_coefficient * hH / Cs)
+      den = (1 - (lam + 1.0) * M) * R + added
+      if inertia_only: return den / inertia_at_rest
       Rdd = num / den
     else:
       # Lezzi & Prosperetti (1987) eq. 8.7, at their own recommended (lambda, theta):

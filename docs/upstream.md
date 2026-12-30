@@ -1,7 +1,8 @@
 # Reference implementation
 
-Defects found in IMRv2 at `dea31cd`, all reproduced with MATLAB R2025a via
-`tools/gen_imrv2_cases.m` and `tools/probe_viscosity.m`. The eight are listed below;
+Defects found in IMRv2 at `dea31cd`, reproduced with MATLAB R2025a via
+`tools/gen_imrv2_cases.m` and `tools/probe_viscosity.m` except where an entry says it was
+read from the source. The nine are listed below;
 the original scoping notes are in git history, in a `PLAN.md` retired in #218.
 
 - **Giesekus and linear PTT cannot be run.** `f_call_params.m` dispatches
@@ -54,6 +55,14 @@ the original scoping notes are in git history, in a `PLAN.md` retired in #218.
   linearised stiffness by `alpha**(-3*kappa)` and overpredicts the natural
   frequency by 42x on the reference case, which is why PyIMR's
   `data.natural_frequency` is a reimplementation rather than a port.
+- **The Gilmore equation is missing a factor.** Kirkwood-Bethe gives
+  `(1 - U/C) R dU/dt + 3/2 (1 - U/3C) U^2 = (1 + U/C) H + (1 - U/C) (R/C) dH/dt`;
+  `f_radial_eq.m` (read from the source) drops the last `(1 - U/C)`, for `radial = 4` and `6`, and drops it
+  again from the acceleration `dH/dt` contributes to the denominator. The terms are
+  `O(M^2)`, so the limit of large `c` does not show it. Restoring the factor moves
+  `R/R0` by `1.3e-02` on the pinned neo-Hookean case and `8.7e-02` on the Zener one.
+  An independent SI solver agrees with the corrected form to `1e-9`, and with IMRv2's
+  trajectory to `1e-05` once the factor is taken out (`tests/test_gilmore.py`).
 
 These are the reason several PyIMR models are validated by reduction limit
 rather than against a pinned upstream trajectory: for those models, no working
@@ -107,7 +116,7 @@ retardation and relaxation times the two differ by roughly 5e-02. IMRv2's own
 stress carries `-4*LAM/Re8*Rdot/R`, so the coefficient it pairs with that stress
 is internally inconsistent, and the reduction limit to `LinearMaxwell` converges
 only with the `LAM` factor restored. Three Zener reference trajectories were
-regenerated from PyIMR as a result, and pin regressions rather than
-cross-checking upstream (#174, IMRv2#18).
+regenerated from PyIMR as a result (#174, IMRv2#18). Two pin regressions rather than
+cross-checking upstream; the Gilmore one records the missing factor above.
 
 [Back to the README](../README.md)

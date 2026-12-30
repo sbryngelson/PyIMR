@@ -9,6 +9,8 @@ models. It also checks:
 - elastic and viscous reduction limits;
 - every constitutive law away from those limits, against its strain energy, flow
   curve, relaxation equation, history integral or tensor equation;
+- Gilmore's equation, and the Tait and Noble-Abel equations of state under it, against a
+  separate solver written in SI units;
 - the heat a medium gains against the work of its own stress, integrated over the
   liquid;
 - analytic stress-rate and acceleration tangents against centered finite

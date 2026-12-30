@@ -34,18 +34,21 @@ Where PyIMR stops, and where it deliberately parts company with IMRv2.
   against the independent Tait branches and the weakly-compressible limit rather
   than against upstream. `tests/ref_radial5.csv` is retained as a record of
   upstream behaviour, not as a target.
+- `gilmore` with any `liquid_eos` **diverges from IMRv2**, which leaves $(1-\dot R/C)$
+  off the enthalpy rate; see [upstream.md](upstream.md). `tests/ref_radial4.csv` and
+  `tests/ref_radial4_zener.csv` are kept as records of that omission, not as targets.
 
 ## Reference implementation
 
 PyIMR reproduces IMRv2 except where upstream is wrong. One divergence is
 numerical rather than a defect fix: the `Zener` acceleration coefficient, which
-makes three Zener reference trajectories regression pins rather than
-cross-checks (#174).
+makes two Zener reference trajectories regression pins rather than cross-checks (#174).
 
-Eight defects were found at `dea31cd`, each reproduced with MATLAB R2025a via
-`tools/gen_imrv2_cases.m`, and each correction validated against something other
-than upstream -- a closed form, an independent equation of state, or a reduction
-limit. The wrong Mie-Gruneisen root, the non-functional non-Newtonian viscosity
+Nine defects were found at `dea31cd`. Eight were reproduced with MATLAB R2025a via
+`tools/gen_imrv2_cases.m`; the Gilmore factor was read from the source and shown to
+account for the saved trajectory. Each correction is validated against something other
+than upstream -- a closed form, an independent equation of state, a separate solver, or
+a reduction limit. The wrong Mie-Gruneisen root, the non-functional non-Newtonian viscosity
 suite, the stubbed collapse initialization and the rest are in
 [upstream.md](upstream.md).
 
@@ -67,7 +70,7 @@ inward the same factor grows, so a supersonic collapse is nowhere near the
 singularity while a supersonic rebound *is* the singularity.
 
 A solid viscosity or retardation time makes the second term positive, and such a wall can
-pass $c$ safely.
+pass $c$ safely. Not under `gilmore`, whose factor multiplies both terms.
 
 A stiffening law can drive a bubble there, and so can a large enough one: a
 `QuadraticZener` gel at $R_0$ = 2087 um and stretch 10.77 rebounds onto the
@@ -84,8 +87,8 @@ before the same message. It can also step right over and run away, which is wher
 $R/R_0 = 2132$ of a strongly stiffening qSLS comes from; `max_radius_ratio` refuses it. With
 that guard off such a trajectory is returned, and it is not a solution.
 
-`gilmore` divides by $1-\dot R/C$ with the local sound speed $C$, which rises with the wall
-pressure, and integrates all the #270 geometries that `keller-miksis` cannot. It is a
+`gilmore` divides by $(1-\dot R/C)[R + \text{(acceleration coefficient)}/C]$ with the local
+sound speed $C$, which rises with the wall pressure, and integrates all the #270 geometries that `keller-miksis` cannot. It is a
 different model rather than a repair, and other materials can stop it for other reasons.
 
 `max_wall_mach` stops a solve earlier, at a Mach number you choose, as a solver event. It is

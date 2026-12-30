@@ -259,6 +259,15 @@ def medium_with_parameters(medium, p, *, xp=np):
     object.__setattr__(updated, name, value)
   return updated
 
+def medium_with_grid_length(medium, length, *, xp=np):
+  """The medium on a grid stretched by a new `length`. The far-field node stays at infinity whatever it is."""
+  if medium is None: return None
+  updated = copy.copy(medium)
+  near = (2.0 / (xp.asarray(medium.xi)[:-1] + 1.0) - 1.0) * length + 1.0
+  for name, power in (("yT", 1), ("yT2", 2), ("yT3", 3), ("iyT3", -3), ("iyT4", -4), ("iyT6", -6)):
+    object.__setattr__(updated, name, at_set(xp.asarray(getattr(medium, name)), slice(None, -1), near**power))
+  return updated
+
 def forcing_with_parameters(forcing, p, reference, *, xp=np):
   """A prepared sampled forcing, rescaled for a new `p`."""
   if forcing is None: return None
@@ -289,11 +298,11 @@ def initial_state_vector(config, layout, p, collapse_state, *, xp=np, initial=No
   if vapor_fraction is None:
     vapor_fraction = 1.0 / (1.0 + p["Rv_star"] / p["Rg_star"] * (p["Pb"] / p["Pv"] - 1.0)) if config.masstrans else 0.0
   if config.masstrans: state = at_set(state, layout.vapor_fraction, vapor_fraction)
-  temperature_ratio = 1.0 if initial.bubble_temperature_k is None else initial.bubble_temperature_k / config.T8
+  temperature_ratio = 1.0 if initial.bubble_temperature_k is None else initial.bubble_temperature_k / p["T8"]
   alpha, beta = mixture_kirchhoff(vapor_fraction, p, config.masstrans)
   state = at_set(state, layout.bubble_thermal, _thermal_state(temperature_ratio, alpha, beta))
   if config.medtherm:
-    ratio = 1.0 if initial.medium_temperature_k is None else initial.medium_temperature_k / config.T8
+    ratio = 1.0 if initial.medium_temperature_k is None else initial.medium_temperature_k / p["T8"]
     state = at_set(state, layout.medium_thermal, ratio)
   return state
 

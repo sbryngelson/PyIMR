@@ -469,7 +469,7 @@ def state_tangents_jax(problem, times, state):
 def sensitivities_jax(problem, times, paths, at=None, values_only=False):
   """`(outputs, tangents)` for the mechanical path, both from one `jacfwd`."""
   jax, jnp, diffrax = _jax()
-  from ._prepare import _material_scales, forcing_with_parameters, initial_state_vector, medium_with_parameters, params
+  from ._prepare import _material_scales, forcing_with_parameters, initial_state_vector, medium_with_grid_length, medium_with_parameters, params
   from ._rhs import _rhs, _rhs_args
   from ._stress import _distributed_stress_integral, _stress
   from ._thermal import _apply_thermal_boundaries
@@ -509,6 +509,7 @@ def sensitivities_jax(problem, times, paths, at=None, values_only=False):
       collapse = jnp.asarray(collapse_value) + collapse_jacobian @ (traced - jnp.asarray(traced_base))
     start = initial_state_vector(config, layout, p, collapse, xp=jnp, initial=initial)
     medium = medium_with_parameters(problem.medium, p, xp=jnp)
+    if "physics.medium_grid_length" in paths: medium = medium_with_grid_length(medium, p["Lt"], xp=jnp)
     args = _rhs_args(problem, p, medium=medium)
     args = args._replace(forcing=forcing_with_parameters(problem.forcing, p, forcing_reference, xp=jnp))
     grid = grid_s / p["t0"]

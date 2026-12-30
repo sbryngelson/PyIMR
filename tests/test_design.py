@@ -273,3 +273,14 @@ def test_the_time_gradient_refuses_correlated_noise():
   observation = pyimr.inference.FieldObservation("radius_m", _TIMES, np.full(_TIMES.size, R0), _NOISE, correlation_time_s=2e-6)
   with pytest.raises(NotImplementedError, match="correlated"):
     imr_design.information_time_gradient(imr_design.DesignInference(config, observation, _PARAMETERS), draws=1)
+
+
+def test_the_two_gains_agree_once_the_information_is_standardised(design):
+  """`design_information` is in the unit box and `expected_gain` wants a unit prior; usage.md joins them by this factor."""
+  from pyimr.gain import Question, expected_gain
+
+  information = imr_design.design_information(design, draws=1)[0][0]
+  every = [Question("all", tuple(range(design.size)))]
+  scored = imr_design.expected_information_gain(design, draws=1).expected_information_gain
+  assert expected_gain(imr_design.UNIFORM_VARIANCE * information, every).total == pytest.approx(scored, rel=1e-10)
+  assert expected_gain(information, every).total > scored + 1.0

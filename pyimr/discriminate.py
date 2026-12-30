@@ -70,7 +70,7 @@ def log_evidence(observations, bank, deviation, *, exclude=None):
   count = np.sum(np.isfinite(terms), axis=1)
   if np.any(count < 1): raise ValueError("every observation needs at least one usable bank draw")
   normalisation = -0.5 * table.shape[1] * np.log(2.0 * np.pi * scale**2)
-  evidence = logsumexp(terms, axis=1) - np.log(count) + normalisation
+  evidence = np.asarray(logsumexp(terms, axis=1)) - np.log(count) + normalisation
 
   shifted = terms - terms.max(axis=1, keepdims=True)
   weights = np.exp(np.where(np.isfinite(shifted), shifted, -np.inf))

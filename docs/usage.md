@@ -143,9 +143,11 @@ a point of your choosing, which is what makes a grid sweep affordable. Three
 guards refuse a trajectory the model has left rather than returning it:
 `max_radius_ratio` (default 50) raises when the bubble runs away,
 `min_radius_ratio` (off by default) when it collapses past where the material
-is trustworthy, and `max_wall_mach` (off by default) when a rebound approaches
-the sonic line. The last two are different guards for a reason;
-[boundaries.md](boundaries.md) has the measurement. When a solve fails and the
+is trustworthy, and `max_wall_mach` (off by default) when a rebound passes a
+Mach number you choose. The last two are different guards for a reason;
+[boundaries.md](boundaries.md) has the measurement. The singularity of the
+first-order compressible forms needs no guard: a solve that reaches it raises
+and says so. When a solve fails and the
 message does not say why, `pyimr.diagnose` does (below).
 
 `Nt` and tolerance requirements depend on record length, material stiffness and
@@ -520,7 +522,7 @@ the ladder that distinguishes them:
 from pyimr.diagnose import diagnose
 
 report = diagnose(config, times)
-report.outcome    # ok, runaway, ill-conditioned, domain, budget, unresolved
+report.outcome    # ok, singular, runaway, ill-conditioned, domain, budget, unresolved
 report.summary
 ```
 
@@ -529,9 +531,16 @@ sweep. A solve that succeeds is checked too. `ill-conditioned` means a `1e-9`
 change in `R0` is amplified until the trajectory has shed digits, and the
 result is one draw from a sensitive system rather than an answer. `budget`
 means a larger `max_steps` finishes. `domain` means the material refused a state
-the collapse reached. `runaway` means no tolerance or solver will help.
+the collapse reached. `singular` means the rebounding wall reached the speed at
+which the bubble equation itself breaks down
+([boundaries.md](boundaries.md)). `runaway` means the bubble grew past
+`max_radius_ratio`. No tolerance or solver helps with either.
 `unresolved` means a loose tolerance completes and the requested one does not,
 which is worth a look by hand.
+
+`solve_with_sensitivities`, `solve_sweep` and `state_tangents` also stop once a solve cannot
+advance and raise a `SimulationError`, but without the cause; run `simulate` on that point for
+it. One such point fails a whole sweep. `solve_ensemble` marks the member failed.
 
 ## Caching solves
 

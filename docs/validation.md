@@ -7,6 +7,8 @@ models. It also checks:
 - composable neo-Hookean/Newtonian dynamics against the closed-form
   Kelvin-Voigt path;
 - elastic and viscous reduction limits;
+- every constitutive law away from those limits, against its strain energy, flow
+  curve, relaxation equation, history integral or tensor equation;
 - analytic stress-rate and acceleration tangents against centered finite
   differences;
 - Giesekus and linear PTT convergence to Oldroyd-B;

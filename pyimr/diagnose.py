@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ._config import SimulationConfig, SimulationError
+from ._config import CANNOT_ADVANCE, SINGULAR, SimulationConfig, SimulationError
 from ._solver import simulate
 
 __all__ = ["Diagnosis", "diagnose"]
@@ -84,9 +84,13 @@ def _domain_failure(config, floor=0.02):
   return None
 
 
-def _runaway(error):
-  """A runaway only surfaces once a solve actually completes, so it can appear at any rung
+def _final(error):
+  """An outcome no further solve can change. The singularity comes first: a solve that steps
+  across it can go on to run away, and then the crossing is the cause.
+
+  A runaway only surfaces once a solve actually completes, so it can appear at any rung
   of the ladder -- at a tight tolerance the step budget dies first and hides it."""
+  if error and SINGULAR in error: return Diagnosis("singular", error)
   if error and "ran away" in error:
     return Diagnosis("runaway", f"the model is not physical here, so no tolerance or solver will help -- {error}")
   return None
@@ -95,7 +99,7 @@ def _runaway(error):
 def diagnose(config: SimulationConfig, times) -> Diagnosis:
   """Classify why `config` fails over `times`, or whether a success can be trusted.
 
-  Outcomes: `ok`, `runaway`, `ill-conditioned`, `domain`, `budget`, `unresolved`.
+  Outcomes: `ok`, `singular`, `runaway`, `ill-conditioned`, `domain`, `budget`, `unresolved`.
   """
   result, error = _solve(config, times)
   if result is not None:
@@ -109,13 +113,15 @@ def diagnose(config: SimulationConfig, times) -> Diagnosis:
       )
     return Diagnosis("ok", f"integrates in {result.stats.nfev} steps", steps=result.stats.nfev, amplification=growth)
 
-  if runaway := _runaway(error): return runaway
+  if final := _final(error): return final
 
   if "domain" in (error or "").lower() or "lock-up" in (error or "").lower():
     return Diagnosis("domain", f"the material refused the state it was driven to -- {error}")
 
-  bigger, bigger_error = _solve(config, times, max_steps=int(config.max_steps) * _BUDGET_FACTOR)
-  if runaway := _runaway(bigger_error): return runaway
+  # a solve that cannot advance repeats its last step however many it is given
+  stuck = CANNOT_ADVANCE in (error or "")
+  bigger, bigger_error = (None, error) if stuck else _solve(config, times, max_steps=int(config.max_steps) * _BUDGET_FACTOR)
+  if final := _final(bigger_error): return final
   if bigger is not None:
     return Diagnosis(
       "budget", f"a {_BUDGET_FACTOR}x budget succeeds in {bigger.stats.nfev} steps; it was expensive, not ill-posed",
@@ -123,7 +129,7 @@ def diagnose(config: SimulationConfig, times) -> Diagnosis:
     )
 
   loose, loose_error = _solve(config, times, rtol=_LOOSE[0], atol=_LOOSE[1], max_steps=int(config.max_steps) * _BUDGET_FACTOR)
-  if runaway := _runaway(loose_error): return runaway
+  if final := _final(loose_error): return final
   if loose is None:
     if domain := _domain_failure(config):
       return Diagnosis("domain", f"the material refuses a state a collapse reaches -- {domain}")

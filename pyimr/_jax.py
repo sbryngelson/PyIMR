@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import os
 import pathlib
 import dataclasses
@@ -12,7 +14,7 @@ import numpy as np
 from collections.abc import Mapping
 from typing import Any
 
-from ._config import InitialState, PhysicalParameters, SimulationError, SolverStats
+from ._config import CANNOT_ADVANCE, SINGULAR, InitialState, PhysicalParameters, SimulationError, SolverStats, operator_name
 from ._materials import Zener
 
 __all__ = ["CONFIG_PATHS", "INITIAL_PATHS", "PHYSICS_PATHS", "SCALE_PATHS", "TracedOutputs", "ensemble_states_jax", "integrate_jax", "sensitivities_jax", "state_tangents_jax"]
@@ -63,6 +65,60 @@ def _enable_compilation_cache(jax):
   jax.config.update("jax_compilation_cache_dir", location)
   jax.config.update("jax_persistent_cache_min_compile_time_secs", 0.0)
   jax.config.update("jax_persistent_cache_min_entry_size_bytes", 0)
+
+@functools.cache
+def _stall_controller():
+  """`PIDController` that ends a solve which can no longer advance, instead of spending the budget.
+
+  It chooses exactly the steps its parent chooses. Two states repeat forever once entered: a
+  step of zero length, since the next step is a multiple of it, and a rejected step whose
+  shortened replacement rounds to the same end time. Both are reported as `dt_min_reached`.
+  """
+  import diffrax  # pyright: ignore[reportMissingImports]
+
+  class StallController(diffrax.PIDController):
+    def adapt_step_size(self, t0, t1, *args, **kwargs):
+      keep, next_t0, next_t1, jumped, state, result = super().adapt_step_size(t0, t1, *args, **kwargs)
+      stalled = (t1 == t0) | (~keep & ~(next_t1 < t1))
+      result = diffrax.RESULTS.where(stalled, diffrax.RESULTS.dt_min_reached, result)
+      return keep, next_t0, next_t1, jumped, state, result
+
+  return StallController
+
+# The wall inertia, relative to a wall at rest, below which a stopped solve is called singular.
+# Of 428 failed solves across the forms, those on the singularity ended below 2e-3 and the rest
+# above 1; completed ones stay above 0.06.
+_SINGULAR_INERTIA = 1e-2
+
+def singular_reason(rhs, t, y, args, config):
+  """What to say if the wall equation is singular at `(t, y)`, or was before it; otherwise `None`."""
+  inertia = rhs(t, y, *args, inertia_only=True)
+  if inertia is None or not inertia < _SINGULAR_INERTIA: return None
+  p = args.p
+  place = "at" if inertia > -_SINGULAR_INERTIA else "past"
+  advice = "" if config.dynamics == "gilmore" else " dynamics='gilmore', which uses the local sound speed, may integrate this case."
+  return (f"the {operator_name(config.dynamics, config.liquid_eos)} {SINGULAR}. At t = {t * p['t0']:.6g} s, R/R0 = {y[0]:.4g} "
+          f"and Rdot/c = {y[1] / p['Cstar']:.4f} the rebounding wall is {place} the speed where the coefficient of its acceleration "
+          f"vanishes. The solution ends there, so no step budget, tolerance or solver helps.{advice}")
+
+def _failure_reason(rhs, t, y, args, config, *, stalled):
+  """Why a solve stopped at `(t, y)`, read from that state, or `None` if it only ran out of steps."""
+  detail = "so a larger max_steps cannot help" if stalled else None
+  try:
+    if singular := singular_reason(rhs, t, y, args, config): return singular
+  except RuntimeError as error:  # the material and wall-vapour guards, which cannot raise while traced
+    detail = f"because the model refuses this state: {error}"
+  return detail and f"the solve {CANNOT_ADVANCE} past t = {t * args.p['t0']:.6g} s, R/R0 = {y[0]:.4g}, {detail}"
+
+@contextlib.contextmanager
+def _stall_named(config):
+  """Turn diffrax's own stall error into a `SimulationError`, for the solves that let it raise."""
+  try:
+    yield
+  except RuntimeError as error:
+    if "minimum step size was reached" not in str(error): raise
+    raise SimulationError(f"the {operator_name(config.dynamics, config.liquid_eos)} solve {CANNOT_ADVANCE}: its step size fell below "
+                          f"the spacing of floating-point times. `simulate` on the same configuration says where and why") from error
 
 _COMPILED: dict = {}
 _COMPILED_LIMIT = 192
@@ -138,8 +194,8 @@ def integrate_jax(rhs, times, initial, *, args, rtol, atol, failure, label="", m
       return diffrax.diffeqsolve(
         diffrax.ODETerm(lambda t, y, _a: jnp.asarray(rhs(t, y, *inner, xp=jnp))), chosen,
         t0=grid[0], t1=grid[-1], dt0=None, y0=start,
-        stepsize_controller=diffrax.PIDController(rtol=rtol, atol=atol, dtmax=max_step),
-        saveat=diffrax.SaveAt(ts=grid), max_steps=budget, throw=False, event=event,
+        stepsize_controller=_stall_controller()(rtol=rtol, atol=atol, dtmax=max_step),
+        saveat=diffrax.SaveAt(subs=(diffrax.SubSaveAt(ts=grid), diffrax.SubSaveAt(t1=True))), max_steps=budget, throw=False, event=event,
       )
 
     return jax.jit(solve if groups is None else jax.vmap(solve, in_axes=(None, 0, 0)))
@@ -164,7 +220,7 @@ def integrate_jax(rhs, times, initial, *, args, rtol, atol, failure, label="", m
       stats = SolverStats(backend=f"jax-{name}{label}", success=False, message=str(error), nfev=0, njev=0, nlu=0, elapsed_s=elapsed)
       raise SimulationError(f"{failure}: {error}", stats) from error
     elapsed = perf_counter() - started
-    states = np.asarray(jax.block_until_ready(solution.ys), dtype=float).T
+    states = np.asarray(jax.block_until_ready(solution.ys[0]), dtype=float).T
     ok = bool(solution.result == diffrax.RESULTS.successful)
     finite = bool(np.all(np.isfinite(states)))
     message = "The solver successfully reached the end of the integration interval." if ok else str(solution.result)
@@ -181,16 +237,22 @@ def integrate_jax(rhs, times, initial, *, args, rtol, atol, failure, label="", m
                        f"integrate through")
       fired = [bool(flag) for flag in solution.event_mask]
       message = next((text for text, hit in zip(reasons, fired, strict=True) if hit), message)
+    stalled = bool(solution.result == diffrax.RESULTS.dt_min_reached)
+    exhausted = stalled or bool(solution.result == diffrax.RESULTS.max_steps_reached)
+    if exhausted and config is not None:
+      last = np.asarray(solution.ys[1][-1], dtype=float)
+      message = _failure_reason(rhs, float(solution.ts[1][-1]), last, args, config, stalled=stalled) or message
     if ok and not finite: message = f"{message}; solution contains non-finite states"
     stats = SolverStats(
       backend=f"jax-{name}{label}", success=ok and finite, message=message,
       nfev=int(solution.stats.get("num_steps", 0)), njev=0, nlu=0, elapsed_s=elapsed,
     )
-    return states, stats, solution.result
+    return states, stats, exhausted
 
-  states, stats, result = run(solver, solver_name, cache_key)
+  states, stats, exhausted = run(solver, solver_name, cache_key)
 
-  if not stats.success and result == diffrax.RESULTS.max_steps_reached and solver_name == "tsit5":
+  # a second solver meets the same singularity, so it does not get a budget to find it with
+  if exhausted and SINGULAR not in stats.message and solver_name == "tsit5":
     states, stats, _ = run(diffrax.Dopri8(), "dopri8", None if cache_key is None else (*cache_key, "dopri8"))
 
   if not stats.success: raise SimulationError(f"{failure}: {stats.message}", stats)
@@ -358,7 +420,7 @@ def _traced_flow(problem, times, *, throw=True):
     return diffrax.diffeqsolve(
       diffrax.ODETerm(lambda t, y, _a: jnp.asarray(_rhs(t, y, *args, xp=jnp))), _solver_for(config, diffrax)[0],
       t0=grid[0], t1=grid[-1], dt0=None, y0=y0,
-      stepsize_controller=diffrax.PIDController(rtol=config.rtol, atol=config.atol),
+      stepsize_controller=_stall_controller()(rtol=config.rtol, atol=config.atol),
       saveat=diffrax.SaveAt(ts=grid), max_steps=config.max_steps, adjoint=diffrax.ForwardMode(), throw=throw,
     )
 
@@ -394,8 +456,9 @@ def state_tangents_jax(problem, times, state):
 
   key = (_content_key(problem), int(grid.size), int(start.size), "state-tangents")
   primal, tangent = _cached(key, lambda: (jax.jit(primal_of), jax.jit(jax.jacfwd(primal_of))))
-  states = np.asarray(jax.block_until_ready(primal(start)), dtype=float)
-  jacobian = np.asarray(jax.block_until_ready(tangent(start)), dtype=float)
+  with _stall_named(problem.config):
+    states = np.asarray(jax.block_until_ready(primal(start)), dtype=float)
+    jacobian = np.asarray(jax.block_until_ready(tangent(start)), dtype=float)
   return states, jacobian
 
 def sensitivities_jax(problem, times, paths, at=None, values_only=False):
@@ -403,7 +466,7 @@ def sensitivities_jax(problem, times, paths, at=None, values_only=False):
   jax, jnp, diffrax = _jax()
   from ._prepare import _material_scales, forcing_with_parameters, initial_state_vector, medium_with_parameters, params
   from ._rhs import _rhs, _rhs_args
-  from ._stress import _stress
+  from ._stress import _distributed_stress_integral, _stress
   from ._thermal import _apply_thermal_boundaries
 
   config = problem.config
@@ -445,7 +508,7 @@ def sensitivities_jax(problem, times, paths, at=None, values_only=False):
     solution = diffrax.diffeqsolve(
       diffrax.ODETerm(lambda t, y, _a: jnp.asarray(_rhs(t, y, *args, xp=jnp))), _solver_for(config, diffrax)[0],
       t0=grid[0], t1=grid[-1], dt0=None, y0=start,
-      stepsize_controller=diffrax.PIDController(rtol=config.rtol, atol=config.atol),
+      stepsize_controller=_stall_controller()(rtol=config.rtol, atol=config.atol),
       saveat=diffrax.SaveAt(ts=grid), max_steps=config.max_steps, adjoint=diffrax.ForwardMode(),
     )
     states = solution.ys
@@ -455,7 +518,11 @@ def sensitivities_jax(problem, times, paths, at=None, values_only=False):
       pressure = (p["Pb"] - p["Pv"]) * radius ** (-3.0 * p["kappa"]) + p["Pv"]
     else:
       pressure = states[:, layout.pressure]
-    stress = _stress(config.material, p, radius, velocity, stress_state, problem.instantaneous_material, False, xp=jnp)[0]
+    distributed = problem.distributed_stress
+    if distributed is None:
+      stress = _stress(config.material, p, radius, velocity, stress_state, problem.instantaneous_material, False, xp=jnp)[0]
+    else:
+      stress = jax.vmap(lambda y: _distributed_stress_integral(distributed, p, y[0], y[1], y[layout.stress], xp=jnp))(states)
     length = scalars["R0"]
     derived = jnp.stack(
       [radius, radius * length, velocity * length / p["t0"], pressure * p["P8"], stress * p["P8"]], axis=1
@@ -495,8 +562,10 @@ def sensitivities_jax(problem, times, paths, at=None, values_only=False):
 
   # `jax.jit` traces lazily, so leaving `tangent_fn` uncalled skips the whole `jacfwd`
   # rather than merely discarding it.
-  if values_only: return plain(primal_fn(values, grid)), None
-  return plain(primal_fn(values, grid)), plain(tangent_fn(values, grid))
+  with _stall_named(config):
+    primal = plain(primal_fn(values, grid))
+    tangents = None if values_only else plain(tangent_fn(values, grid))
+  return primal, tangents
 
 def _thermal_fields(states, p, problem, medium, jnp, apply_boundaries, reference_temperature):
   config, layout = problem.config, problem.layout

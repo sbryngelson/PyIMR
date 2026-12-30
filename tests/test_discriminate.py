@@ -150,7 +150,7 @@ def test_laplace_evidence_is_exact_for_a_linear_model():
   first, second = np.meshgrid(axis, axis, indexing="ij")
   offsets = np.stack([first.ravel() - fit[0], second.ravel() - fit[1]], axis=1)
   quadratic = np.sum((offsets @ (design.T @ design)) * offsets, axis=1)
-  brute = (logsumexp(-0.5 * quadratic) + 2 * np.log(step)
+  brute = (np.asarray(logsumexp(-0.5 * quadratic)) + 2 * np.log(step)
            - 0.5 * residual @ residual - 0.5 * 40 * np.log(2 * np.pi))
   assert value == pytest.approx(brute, abs=1e-6)
 

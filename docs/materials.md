@@ -106,6 +106,11 @@ reducing to `QuadraticZener` exactly. On measured collapses `I1 - 3` reaches
 Zener without the parallel spring: no modulus, no retardation, an elastic
 target of zero.
 
+`NeoHookeanKelvinVoigt` and `NoStress` carry no memory. The first is the
+closed form of `NeoHookean` with `Newtonian`. `NoStress()` takes no arguments
+and sets the medium's stress to zero, leaving pressure, surface tension and the
+liquid's inertia.
+
 ### Relaxation for any elastic law
 
 Each Zener above carries its own hand-derived stress integral, so relaxation
@@ -195,6 +200,13 @@ material = Giesekus(
     mobility=0.2,
 )
 ```
+
+At each material point, with `mu_p = viscosity * (1 - retardation/relaxation)`,
+`lambda` the relaxation time and `t'` the upper-convected rate of the polymer
+stress `t`:
+
+- `Giesekus`: `t + lambda t' + mobility (lambda/mu_p) t.t = 2 mu_p D`;
+- `LinearPTT`: `(1 + extensibility (lambda/mu_p) tr t) t + lambda t' = 2 mu_p D`.
 
 `result.stress_state` contains radial stress followed by hoop stress on
 `result.stress_reference_radius_ratio`.

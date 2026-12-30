@@ -1,6 +1,6 @@
 # Contributing
 
-You need Python 3.12 or later. CI tests 3.12, 3.13 and 3.14.
+You need Python 3.12 or later. CI tests 3.12 to 3.15.
 
 ## Install
 

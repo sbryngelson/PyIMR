@@ -275,11 +275,14 @@ fit = fit_candidate(candidate, solve, observed, deviation)
 
 It is an ordinary `solve` everywhere else, returning `(radius, stress)`, or `None` where the
 material will not integrate. A plain function still works and is called once per solve. Whole fits
-ran 1.1 to 1.8 times as fast on the mechanical path, least where many evaluations fail. Bubble
-thermal, distributed stress (`giesekus`, `ptt`) and `ogden` gain nothing: `simulate_batch`, which
-does the work, solves those one at a time. The optimum agrees to about eight digits wherever the
-search converges. Six-axis fits that stop short of convergence do not repeat to that precision,
-with or without batching: changing a parameter in its last digit moves where they stop.
+ran about 1.5 times as fast on the mechanical path. Bubble thermal, distributed stress
+(`giesekus`, `ptt`) and `ogden` gain nothing: `simulate_batch`, which does the work, solves those
+one at a time.
+
+Where the search converges, the batched fit agrees with the unbatched one to about eight digits in
+`chi_squared`. Some searches do not repeat that closely with or without batching, `qSLS2`,
+`qSLSthin` and `carreau` among them: a change in the last digit of a parameter can end them in
+another basin. Use more starts there, and compare `fit.modes` rather than one endpoint.
 
 `candidate_log_evidence` costs `1 + 2*dimension` solves. Its Jacobian is differenced in the
 *unit* coordinates the prior is uniform on, which is both where the Occam factor has to be

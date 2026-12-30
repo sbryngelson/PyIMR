@@ -96,6 +96,23 @@ def test_a_member_out_of_steps_gets_the_second_solver_a_single_solve_would():
     np.testing.assert_allclose(result.radius_ratio, single.radius_ratio, atol=1e-8)
 
 
+def test_a_stalled_member_is_named_and_leaves_the_others_alone():
+  """The thinnest gel reaches the wall singularity (#270); its neighbours integrate through."""
+  radius = 2087e-6
+  times = np.linspace(0.0, 3.2 * radius * np.sqrt(1064.0 / 101325.0), 60)
+  configs = [pyimr.SimulationConfig(radius, radius / 10.77, pyimr.QuadraticZener(2e3, viscosity, 2e-7, 0.0, 1.0), **_TIGHT)
+             for viscosity in (1.0, 0.05, 5.0)]
+  before, stalled, after = pyimr.simulate_batch(times, configs)
+  with pytest.raises(SimulationError, match="equation is singular") as caught: pyimr.simulate(times, configs[1])
+  assert isinstance(stalled, SimulationError)
+  assert str(stalled) == str(caught.value), "the reason a single solve gives, not the batch's own wording"
+  assert stalled.stats is not None and stalled.stats.backend == "jax-tsit5-batch", "no second solver for a singularity"
+  assert stalled.stats.nfev < 2000, "stopped where it stalled, not at the end of its budget"
+  for result, config in ((before, configs[0]), (after, configs[2])):
+    assert isinstance(result, SimulationResult)
+    np.testing.assert_allclose(result.radius_ratio, pyimr.simulate(times, config).radius_ratio, atol=1e-8)
+
+
 @pytest.mark.parametrize(("guard", "limit", "moduli", "start"), [
   ("min_radius_ratio", 0.015, (4e3, 2e3), {}),
   # pushed outward, or the largest radius is the one it starts from

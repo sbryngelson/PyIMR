@@ -318,7 +318,7 @@ def _batching_pays(problem: PreparedProblem) -> bool:
   """Whether members like this one are cheaper together than in turn.
 
   Only the mechanical path with a lumped stress. Measured against solving in turn, on the
-  perturbed points of one Jacobian: 1.4x to 2.4x as fast there, 0.5x with `thermal="fd"` and
+  perturbed points of one Jacobian: 1.4x to 2.1x as fast there, 0.6x with `thermal="fd"` and
   0.4x with a distributed stress. The implicit spectral path ran 1.7x as fast at `Nt=12` on
   members that alike, but loses on unlike ones (see `solve_sweep`), so it is left out too.
   """
@@ -329,7 +329,7 @@ def simulate_batch(tv, configs) -> list[SimulationResult | SimulationError]:
   """`simulate(tv, config)` for each of `configs`, sharing one compiled program where that helps.
 
   Entry `i` is what `simulate` returns for `configs[i]`, or the `SimulationError` it would have
-  raised, worded by the solver: a member that fails takes nothing else down. Every guard, and
+  raised, with the same message: a member that fails takes nothing else down. Every guard, and
   the retry on a second solver when the steps run out, applies to each member as it would alone.
 
   Members are batched when they differ only in numbers the program takes as inputs -- the

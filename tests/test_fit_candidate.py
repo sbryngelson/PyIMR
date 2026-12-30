@@ -314,6 +314,8 @@ def test_it_fits_the_real_forward_model():
 
 
 @pytest.mark.slow
+# a batch that raises falls back to single solves, which would make this compare them with themselves
+@pytest.mark.filterwarnings("error:the batched solve raised")
 @pytest.mark.parametrize("candidate", [
   STANDARD_MODELS["qSLS"],
   CandidateModel("NHKV+Req", TWO.build, (*TWO.axes, "req_scale"), config_axes=("req_scale",)),
@@ -324,8 +326,9 @@ def test_batched_columns_find_what_single_solves_find(candidate):
   `req_scale` is not a material field, and on this record part of the `qSLS` search fails.
   Asserted on the optimum and not on the counts: a vectorised kernel may round its last digit differently,
   the difference step is 1.5e-8, and a descent can then stop an iteration sooner or later. The
-  analytic tests above are what pin the counts. Six-axis candidates are left out because their
-  endpoints move by more than this under a last-digit change to the parameters, batched or not.
+  analytic tests above are what pin the counts. Candidates such as `qSLSthin` and
+  `carreau` are left out because a last-digit change to a parameter can move their endpoint to
+  another basin, batched or not.
   """
   import pyimr
 

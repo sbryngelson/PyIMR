@@ -200,27 +200,9 @@ def integrate_jax(rhs, times, initial, *, args, rtol, atol, failure, label="", m
 
     return jax.jit(solve if groups is None else jax.vmap(solve, in_axes=(None, 0, 0)))
 
-  if groups is not None:
-    assert cache_key is not None
-    stacked = {name: np.array([p[name] for p in groups], dtype=float) for name in dynamic}
-    return _run_members(lambda chosen, name: _cached((*cache_key, name), lambda: program(chosen)),
-                        (np.asarray(times, dtype=float), np.asarray(initial, dtype=float), stacked), solver, solver_name, label)
-
-  grid_values = jnp.asarray(np.asarray(times, dtype=float))
-  start_values = jnp.asarray(np.asarray(initial, dtype=float))
-  dynamic_values = {name: jnp.asarray(value) for name, value in dynamic.items()}
-
-  def run(chosen, name, key):
-    compiled = _cached(key, lambda: program(chosen)) if key is not None else program(chosen)
-    started = perf_counter()
-    try:
-      solution = compiled(grid_values, start_values, dynamic_values)
-    except Exception as error:  # noqa: BLE001 - any solver failure is one failure
-      elapsed = perf_counter() - started
-      stats = SolverStats(backend=f"jax-{name}{label}", success=False, message=str(error), nfev=0, njev=0, nlu=0, elapsed_s=elapsed)
-      raise SimulationError(f"{failure}: {error}", stats) from error
-    elapsed = perf_counter() - started
-    states = np.asarray(jax.block_until_ready(solution.ys[0]), dtype=float).T
+  def read(solution, args, elapsed, name):
+    """`(states, stats, exhausted)` of one solve, which may be one member of a batch."""
+    states = np.asarray(solution.ys[0], dtype=float).T
     ok = bool(solution.result == diffrax.RESULTS.successful)
     finite = bool(np.all(np.isfinite(states)))
     message = "The solver successfully reached the end of the integration interval." if ok else str(solution.result)
@@ -249,6 +231,42 @@ def integrate_jax(rhs, times, initial, *, args, rtol, atol, failure, label="", m
     )
     return states, stats, exhausted
 
+  if groups is not None:
+    assert cache_key is not None
+    stacked = {name: np.array([p[name] for p in groups], dtype=float) for name in dynamic}
+    inputs = np.asarray(times, dtype=float), np.asarray(initial, dtype=float), stacked
+
+    def run_members(chosen, name):
+      started = perf_counter()
+      solution = jax.device_get(_cached((*cache_key, name), lambda: program(chosen))(*inputs))
+      elapsed = (perf_counter() - started) / len(groups)
+      return [read(jax.tree.map(lambda leaf, at=index: leaf[at], solution), args._replace(p=group), elapsed, f"{name}-batch")
+              for index, group in enumerate(groups)]
+
+    members = run_members(solver, solver_name)
+    retry = [exhausted and SINGULAR not in stats.message and solver_name == "tsit5" for _, stats, exhausted in members]
+    # the whole batch goes again, so that its width, and with it the compiled program, does not
+    # depend on how many members need the second solver
+    if any(retry):
+      members = [again if wanted else first for first, again, wanted in zip(members, run_members(diffrax.Dopri8(), "dopri8"), retry, strict=True)]
+    return [(states, stats) for states, stats, _ in members]
+
+  grid_values = jnp.asarray(np.asarray(times, dtype=float))
+  start_values = jnp.asarray(np.asarray(initial, dtype=float))
+  dynamic_values = {name: jnp.asarray(value) for name, value in dynamic.items()}
+
+  def run(chosen, name, key):
+    compiled = _cached(key, lambda: program(chosen)) if key is not None else program(chosen)
+    started = perf_counter()
+    try:
+      solution = compiled(grid_values, start_values, dynamic_values)
+    except Exception as error:  # noqa: BLE001 - any solver failure is one failure
+      elapsed = perf_counter() - started
+      stats = SolverStats(backend=f"jax-{name}{label}", success=False, message=str(error), nfev=0, njev=0, nlu=0, elapsed_s=elapsed)
+      raise SimulationError(f"{failure}: {error}", stats) from error
+    elapsed = perf_counter() - started
+    return read(jax.block_until_ready(solution), args, elapsed, name)
+
   states, stats, exhausted = run(solver, solver_name, cache_key)
 
   # a second solver meets the same singularity, so it does not get a budget to find it with
@@ -257,37 +275,6 @@ def integrate_jax(rhs, times, initial, *, args, rtol, atol, failure, label="", m
 
   if not stats.success: raise SimulationError(f"{failure}: {stats.message}", stats)
   return states, stats
-
-def _run_members(compiled, inputs, solver, solver_name, label):
-  """`(states, stats)` per member of one vmapped solve, failures included rather than raised."""
-  jax, _, diffrax = _jax()
-  from time import perf_counter
-
-  def run(chosen, name):
-    started = perf_counter()
-    solution = jax.block_until_ready(compiled(chosen, name)(*inputs))
-    elapsed = (perf_counter() - started) / len(inputs[1])
-    states = np.asarray(solution.ys, dtype=float)
-    ok, spent = (np.asarray(solution.result == code) for code in (diffrax.RESULTS.successful, diffrax.RESULTS.max_steps_reached))
-    finite = np.isfinite(states).all(axis=(1, 2))
-    members = []
-    for index, steps in enumerate(np.asarray(solution.stats["num_steps"])):
-      message = "The solver successfully reached the end of the integration interval."
-      if not ok[index]: message = str(jax.tree.map(lambda leaf, at=index: leaf[at], solution.result))
-      elif not finite[index]: message = f"{message}; solution contains non-finite states"
-      members.append((states[index].T, SolverStats(
-        backend=f"jax-{name}{label}-batch", success=bool(ok[index] and finite[index]), message=message,
-        nfev=int(steps), njev=0, nlu=0, elapsed_s=elapsed,
-      )))
-    return members, spent
-
-  members, spent = run(solver, solver_name)
-  # the retry a single solve gets. The whole batch goes again, so its width -- and with it
-  # the compiled program -- does not depend on how many members ran out of steps
-  if solver_name == "tsit5" and spent.any():
-    again, _ = run(diffrax.Dopri8(), "dopri8")
-    members = [second if out else first for first, second, out in zip(members, again, spent, strict=True)]
-  return members
 
 class _Overridden:
 

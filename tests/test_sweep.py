@@ -100,3 +100,9 @@ def test_a_configured_internal_pressure_reaches_the_sweep_and_the_sensitivities(
   tangent = problem(base).solve_with_sensitivities(_TIMES, [path]).radius_ratio[:, 0]
   difference = (problem(base + step).solve(_TIMES).radius_ratio - problem(base - step).solve(_TIMES).radius_ratio) / (2 * step)
   assert np.abs(tangent - difference).max() < 1e-4 * np.abs(difference).max()
+
+
+def test_a_path_the_material_does_not_have_is_refused():
+  """Every law's fields share one table, so a sweep of `mobility` on a neo-Hookean solid returned identical rows."""
+  with pytest.raises(ValueError, match="unknown sweep parameter path: 'material.mobility'"):
+    _problem().solve_sweep(_TIMES, ["material.mobility"], [[0.1], [0.4]])

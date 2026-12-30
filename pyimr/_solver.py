@@ -153,10 +153,12 @@ class PreparedProblem:
     `(point, parameter)` in DIMENSIONAL units.
     """
     from ._jax import _DERIVED_ORDER, sensitivities_jax
+    from .sensitivity import _path_parts, _path_value
 
     times = _validate_inputs(tv, self.config)
     paths = tuple(parameters)
     if not paths: raise ValueError("solve_sweep needs at least one parameter path")
+    for path in paths: _path_value(self.config, _path_parts(path, "sweep"), path, "sweep")  # another material's field would change nothing
     grid = np.atleast_2d(np.asarray(values, dtype=float))
     if grid.ndim != 2 or grid.shape[1] != len(paths):
       raise ValueError(f"values must be (point, {len(paths)}) to match the paths given; got {grid.shape}")

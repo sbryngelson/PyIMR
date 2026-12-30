@@ -372,3 +372,18 @@ def test_multiple_fields_must_all_meet_the_target():
                            nt_ladder=ladder, rtol_ladder=tolerances)
   assert both.rtol < radius.rtol
   assert both.Nt >= radius.Nt
+
+
+@pytest.mark.parametrize("field", ["vapor_mass_fraction", ("radius_ratio", "medium_temperature_k")])
+def test_an_absent_field_is_refused(field):
+  """`None` became NaN, which compared as no error: Nt=5, rtol=1e-3 and `achieved=0.0` for any target."""
+  from pyimr.resolution import choose_resolution
+
+  with pytest.raises(ValueError, match="does not produce"):
+    choose_resolution(_config(), _TIMES, 1e-6, field=field, nt_ladder=(5, 7))
+
+
+def test_a_non_finite_deviation_misses_every_target():
+  from pyimr.resolution import _deviation
+
+  assert _deviation({"radius_ratio": np.array([np.nan, 1.0])}, {"radius_ratio": np.ones(2)}) == np.inf

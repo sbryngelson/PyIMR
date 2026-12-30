@@ -48,6 +48,8 @@ def _at(config, thermal, nt, rtol, atol):
 
 def _solve(config, times, fields):
   result = simulate(times, config)
+  absent = [name for name in fields if getattr(result, name) is None]
+  if absent: raise ValueError(f"this configuration does not produce {', '.join(absent)}, so there is nothing to converge")
   return {name: np.asarray(getattr(result, name), dtype=float) for name in fields}
 
 
@@ -62,7 +64,8 @@ def _deviation(candidate, reference):
   worst = 0.0
   for name, truth in reference.items():
     scale = float(np.max(np.abs(truth))) or 1.0
-    worst = max(worst, float(np.max(np.abs(candidate[name] - truth))) / scale)
+    error = float(np.max(np.abs(candidate[name] - truth))) / scale
+    worst = max(worst, error if np.isfinite(error) else np.inf)     # `max` discards a NaN, which would read as no error
   return worst
 
 

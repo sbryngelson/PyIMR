@@ -354,11 +354,11 @@ class PreparedInference:
     jacobian = np.asarray(self.jacobian(unit))
     dropped = np.zeros((self.size, self.size))
     for index in range(self.size):
-      offset = np.zeros(self.size)
-      offset[index] = step
-      ahead = np.asarray(self.jacobian(np.clip(unit + offset, 0.0, 1.0)))
-      behind = np.asarray(self.jacobian(np.clip(unit - offset, 0.0, 1.0)))
-      dropped[index] = residual @ ((ahead - behind) / (2.0 * step))
+      # one-sided at a bound, so divide by the distance actually moved
+      high, low = unit.copy(), unit.copy()
+      high[index], low[index] = min(unit[index] + step, 1.0), max(unit[index] - step, 0.0)
+      ahead, behind = np.asarray(self.jacobian(high)), np.asarray(self.jacobian(low))
+      dropped[index] = residual @ ((ahead - behind) / (high[index] - low[index]))
     dropped = 0.5 * (dropped + dropped.T)
     return float(np.linalg.norm(dropped) / np.linalg.norm(jacobian.T @ jacobian))
 

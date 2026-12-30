@@ -208,6 +208,20 @@ def test_the_dropped_term_detects_misspecification(measured):
   assert ratio > 0.05
 
 
+def test_the_curvature_ratio_is_continuous_at_a_bound(measured):
+  """A clipped step moves half as far, and was divided by the whole width: at a corner of the
+  box, where a fit often ends, the ratio came out half of what it is just inside."""
+  times = np.linspace(0.0, 4e-5, 40)
+  config = pyimr.SimulationConfig(R0, REQ, NHKV, rtol=1e-9, atol=1e-11)
+  observed = 1.02 * np.asarray(pyimr.simulate(times, config).radius_m)
+  parameters = (InferenceParameter("material.shear_modulus_pa", 500.0, 5000.0, "log"), InferenceParameter("material.viscosity_pa_s", 0.05, 0.2))
+  inference = prepare_inference(config, RadiusObservation(times, observed, 2e-6), parameters)
+  for corner, inside in (([0.0, 0.0], [1e-4, 1e-4]), ([1.0, 1.0], [1.0 - 1e-4, 1.0 - 1e-4])):
+    on, near = inference.curvature_ratio(np.array(corner)), inference.curvature_ratio(np.array(inside))
+    measured(f"curvature ratio at {corner}", f"{on:.4f}, just inside {near:.4f}")
+    assert on == pytest.approx(near, rel=0.01)
+
+
 _TAU = 3e-6
 
 

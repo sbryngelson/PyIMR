@@ -220,8 +220,8 @@ def _runaway_config(material, **overrides):
 @pytest.mark.parametrize("rtol", [1e-3, 1e-4, 1e-5])
 def test_a_radius_runaway_is_refused_rather_than_returned(rtol, measured):
   """qSLS at strong stiffening with relaxation near the bubble period expands to
-  R/R0 = 2132 after its collapse -- identically at every tolerance here, so a converged
-  property of the equations rather than an artifact. It used to return without raising,
+  R/R0 = 2132 after its collapse, having stepped over the singularity of Keller-Miksis at
+  these loose tolerances; a tight one stops there (#270). It used to return without raising,
   which is the dangerous shape: inference, design and selection all treat a returned
   result as usable, and a 40,000-point grid sweep would absorb it silently.
   """
@@ -284,11 +284,9 @@ def _steps(error):
 def test_a_collapse_floor_stops_the_solve_instead_of_burning_the_budget(measured):
   """The collapse mirror of the runaway guard, and the reason it must be an EVENT.
 
-  A stiffening law driven deep enough does not fail by returning something wrong; it fails by
-  spending its whole step budget on rejected steps -- measured at 144 accepted against 399,856
-  rejected -- and then reporting that it ran out of steps. That message invites raising the
-  budget, which cannot help: the model is asking for 2e15 Pa from a 3 kPa gel. A check applied
-  after the solve would never run, because the solve never finishes.
+  A stiffening law driven deep enough does not fail by returning something wrong. It rebounds
+  onto the singularity of Keller-Miksis, so a check applied after the solve would never run.
+  The floor stops it on the way in, by its own name.
   """
   material = pyimr.RelaxingMaterial(
     elastic=pyimr.Yeoh(3e3, 1e2, 1e1), viscosity_pa_s=1.5e-1,
@@ -302,7 +300,7 @@ def test_a_collapse_floor_stops_the_solve_instead_of_burning_the_budget(measured
                                   rtol=1e-8, atol=1e-10, max_steps=200_000,
                                   min_radius_ratio=floor)
 
-  with pytest.raises(pyimr.SimulationError, match="maximum number of solver steps") as free:
+  with pytest.raises(pyimr.SimulationError, match="keller-miksis equation is singular") as free:
     pyimr.simulate(times, build(None))
   with pytest.raises(pyimr.SimulationError, match="collapsed below min_radius_ratio") as caught:
     pyimr.simulate(times, build(0.05))
@@ -356,15 +354,15 @@ def _sonic_config(relaxation_time_s, **guards):
 
 
 def test_the_sonic_guard_names_the_singularity_rather_than_the_step_budget(measured):
-  """What actually stops the #245 band, and why "maximum number of solver steps" misleads.
+  """What actually stops the #245 band, which used to read "maximum number of solver steps".
 
   Every failure on that band ends the same way: the collapse arrests, the wall rebounds, and
   `Rd` climbs to `Cstar` to six digits while the radius sits still and the step size falls to
   machine epsilon. That is the Keller-Miksis denominator `(1 - Rd/c) R + 4 mu / (rho c)`
-  going to zero -- a coordinate singularity of the first-order-in-Mach form, reached from
-  below, so no step budget arrives and raising one only buys a longer grind.
+  going to zero, a point the solution reaches in finite time and does not continue past. It is
+  reported without the guard; the guard stops short of it at a Mach number the caller picks.
   """
-  with pytest.raises(pyimr.SimulationError, match="maximum number of solver steps") as free:
+  with pytest.raises(pyimr.SimulationError, match="keller-miksis equation is singular") as free:
     pyimr.simulate(_SONIC_TIMES, _sonic_config(6.81e-6))
   with pytest.raises(pyimr.SimulationError, match="reached max_wall_mach") as caught:
     pyimr.simulate(_SONIC_TIMES, _sonic_config(6.81e-6, max_wall_mach=0.99))
@@ -384,8 +382,7 @@ def test_no_collapse_floor_separates_what_the_sonic_guard_separates():
   """
   shallow = {"min_radius_ratio": 0.0100}
   # low enough to spare the healthy run, and therefore too low to fire on the failing one:
-  # asking for BOTH guards and getting the sonic message back is the proof it never fired,
-  # and costs a fifth of what letting it grind to the step limit would
+  # asking for BOTH guards and getting the sonic message back is the proof it never fired
   with pytest.raises(pyimr.SimulationError, match="reached max_wall_mach"):
     pyimr.simulate(_SONIC_TIMES, _sonic_config(6.81e-6, max_wall_mach=0.99, **shallow))
   pyimr.simulate(_SONIC_TIMES, _sonic_config(1e-3, **shallow))

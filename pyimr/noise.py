@@ -213,6 +213,33 @@ def beta_quadrature(*, minimum=0.05, maximum=10.0, count=200):
   weights = density * rule
   return nodes, weights / weights.sum()
 
+_BETA_RANGE = (0.05, 10.0)
+_LEGENDRE = np.polynomial.legendre.leggauss(120)
+
+def _peak_quadrature(chi_squared, count):
+  """Gauss-Legendre nodes in `log beta` over the part of the prior range that carries the integral.
+
+  In `u = log beta` the log-integrand is concave, so the points where it has fallen 40 nats
+  below its peak bracket everything that matters, whatever `count` is.
+  """
+  low, high = np.log(_BETA_RANGE)
+  def height(u): return -0.5 * chi_squared * np.exp(-2.0 * u) - count * u + u - np.log1p(np.exp(2.0 * u))
+  peak = low if chi_squared <= 0.0 else float(np.clip(0.5 * np.log(chi_squared / count), low, high))
+  target = height(peak) - 40.0
+  ends = []
+  for edge in (low, high):
+    inside, outside = peak, edge
+    if height(edge) < target:
+      for _ in range(50):
+        middle = 0.5 * (inside + outside)
+        if height(middle) < target: outside = middle
+        else: inside = middle
+    ends.append(outside)
+  half = 0.5 * (ends[1] - ends[0])
+  nodes = np.exp(ends[0] + half * (_LEGENDRE[0] + 1.0))
+  mass = np.arctan(_BETA_RANGE[1]) - np.arctan(_BETA_RANGE[0])
+  return nodes, half * _LEGENDRE[1] * nodes / (1.0 + nodes**2) / mass
+
 def marginal_log_likelihood(chi_squared, count, *, nodes=None, weights=None, normalization=0.0):
   """Marginalize the noise scale out of a Gaussian likelihood (eqn 17).
 
@@ -224,12 +251,18 @@ def marginal_log_likelihood(chi_squared, count, *, nodes=None, weights=None, nor
   The forward model never re-enters, so marginalizing costs one pass over the grid rather
   than one solve per node. `normalization` is `sum(log(2 pi sigma^2))` -- constant in
   `beta`, so it may be left at zero when only differences matter.
+
+  Left to itself this places its nodes where the integrand is, over the same prior range as
+  `beta_quadrature`. The integrand is only `beta / sqrt(2 count)` wide, and a fixed uniform
+  grid steps over it: 200 nodes on [0.05, 10] are off by 1.2 nats at `count = 201`,
+  `beta = 0.225`, and by 19 nats at `count = 2010`. Pass `nodes` and `weights` to use a grid
+  of your own.
   """
   chi_squared, count = float(chi_squared), int(count)
   if chi_squared < 0.0: raise ValueError("chi_squared must be non-negative")
   if count <= 0: raise ValueError("count must be positive")
   if (nodes is None) != (weights is None): raise ValueError("pass both nodes and weights, or neither")
-  if nodes is None: nodes, weights = beta_quadrature()
+  if nodes is None: nodes, weights = _peak_quadrature(chi_squared, count)
 
   nodes = np.asarray(nodes, dtype=float)
   weights = np.asarray(weights, dtype=float)

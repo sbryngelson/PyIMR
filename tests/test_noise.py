@@ -90,6 +90,25 @@ def test_the_grid_matches_adaptive_integration(chi_squared, count, measured):
   assert value == pytest.approx(reference, abs=1e-4)
 
 
+@pytest.mark.parametrize("count", [1, 60, 201, 2010, 20100])
+@pytest.mark.parametrize("beta", [0.0, 0.01, 0.1, 0.225, 0.975, 4.0, 30.0])
+def test_the_default_marginal_resolves_a_narrow_peak(beta, count):
+  """The integrand is `beta / sqrt(2N)` wide, so a fixed grid steps over it: 200 uniform nodes
+  were 19 nats low at `beta = 0.225`, `N = 2010`. The reference is split at the peak, because
+  adaptive integration over the whole range can miss it too."""
+  chi_squared = count * beta**2
+  low, high = 0.05, 10.0
+  best = float(np.clip(beta, low, high))
+  def exponent(b): return -0.5 * (chi_squared / b**2 + 2.0 * count * np.log(b))
+  # the scale it varies on: the peak's width inside the range, the decay length at an edge
+  width = best / np.sqrt(2.0 * count) if low < beta < high else 1.0 / max(abs(chi_squared / best**3 - count / best), 1.0)
+  cuts = np.unique(np.clip(best + width * np.array([-1e9, -30, -10, -3, 0, 3, 10, 30, 100, 1e9]), low, high))
+  total = sum(quad(lambda b: np.exp(exponent(b) - exponent(best)) / (1.0 + b**2), a, b, limit=400)[0]
+              for a, b in zip(cuts[:-1], cuts[1:]))
+  reference = exponent(best) + np.log(total) - np.log(np.arctan(high) - np.arctan(low))
+  assert marginal_log_likelihood(chi_squared, count) == pytest.approx(reference, abs=1e-6)
+
+
 def test_the_grid_converges(measured):
   values = [marginal_log_likelihood(25.0, 100, **dict(zip(("nodes", "weights"), beta_quadrature(count=n)))) for n in (200, 800, 3200)]
   measured("grid convergence", "  ".join(f"{v:.6f}" for v in values))

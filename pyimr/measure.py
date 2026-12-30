@@ -42,6 +42,18 @@ def _checked_matrices(matrices):
 
 def _averaged(stack, weights): return np.tensordot(weights, stack, axes=(0, 0))
 
+def _roundoff(information):
+  """Error that inverting `information` leaves in `tr[M^-1 M(x)]`; `inf` if it is singular to working precision.
+
+  Measured on a unit diagonal, because parameters in very different units are not confounded.
+  """
+  size = information.shape[0]
+  scale = np.sqrt(np.maximum(np.diag(information), 0.0))
+  if not np.all(scale > 0.0): return np.inf
+  values = np.linalg.eigvalsh(information / np.outer(scale, scale))
+  unit = size * np.finfo(float).eps * float(values[-1])
+  return np.inf if values[0] <= 2.0 * unit else unit / float(values[0])
+
 def _value(stack, weights, utility, blend):
   """The compound criterion: `log det` of the averaged information, blended with a utility."""
   linear = 0.0 if utility is None else float(weights @ utility)
@@ -146,7 +158,7 @@ def optimal_measure(matrices, *, criterion=None, utility=None, blend=0.0, iterat
   # A general criterion is not required to be finite only where the information is invertible
   # -- that is the point of the gain criteria, which score a rank-deficient design rather than
   # refusing it -- so this premise belongs to `log det` alone.
-  if criterion is None and blend < 1.0 and not np.isfinite(_value(stack, share, None, 0.0)):
+  if criterion is None and blend < 1.0 and not np.isfinite(_roundoff(_averaged(stack, share))):
     raise ValueError("the candidates cannot jointly determine every parameter: their averaged information is singular")
 
   vector = None if utility is None else finite_array("utility", utility, shape=(count,))
@@ -201,6 +213,8 @@ def optimal_measure(matrices, *, criterion=None, utility=None, blend=0.0, iterat
   cleaned = cleaned / cleaned.sum()
   # pruning perturbs the measure, so the reported gap must be the one the answer actually has
   final = float(np.max(_sensitivity(stack, cleaned, vector, blend, criterion)))
+  # and it is a bound only if it allows for the error in the inverse it came from
+  if criterion is None and blend < 1.0: final += (1.0 - blend) * _roundoff(_averaged(stack, cleaned))
   value = criterion(_averaged(stack, cleaned))[0] if criterion is not None else _value(stack, cleaned, utility, blend)
   return MeasureResult(weights=cleaned, support=np.flatnonzero(keep), value=value,
                        gap=final, iterations=step)
@@ -558,16 +572,17 @@ def constrained_measure(matrices, settings, *, floor=None, criterion=None, itera
                          tolerance=tolerance, prune=prune)
   weights = spare * held.weights
   weights[chosen] += share
+  gap = held.gap if criterion is not None else held.gap + _roundoff(_averaged(stack, weights))
   measure = MeasureResult(weights=weights, support=np.flatnonzero(weights > 0.0),
-                          value=held.value, gap=held.gap, iterations=held.iterations)
+                          value=held.value, gap=gap, iterations=held.iterations)
   lost = float(free.value - held.value)
   return ConstrainedMeasure(
     measure=measure, settings=int(measure.support.size), nats_lost=lost,
-    certified_under_floor=bool(held.certified),
+    certified_under_floor=measure.certified,
     summary=(f"{measure.support.size} settings, each at least {share:.3g} of the batch; "
              f"{lost:.3f} of the criterion given up to get there, "
-             + (f"certified under the floor at gap {held.gap:.1e}" if held.certified else
-                f"NOT certified -- the search stopped at gap {held.gap:.1e}")),
+             + (f"certified under the floor at gap {gap:.1e}" if measure.certified else
+                f"NOT certified -- the search stopped at gap {gap:.1e}")),
   )
 
 

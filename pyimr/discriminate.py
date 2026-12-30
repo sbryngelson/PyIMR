@@ -238,10 +238,11 @@ def screen_models(evidence, *, decisive=5.0, floor=1e-3):
     # Raise the small ones to the floor and take the room from the LARGE ones. Renormalising
     # everything afterwards instead would push the floored weights straight back under it --
     # it did, landing at 0.009974 against a floor of 0.01.
-    below = (weights > 0.0) & (weights < floor)
-    if below.any():
-      above = (weights > 0.0) & ~below
-      weights = np.where(below, floor, weights)
-      spare = 1.0 - floor * int(below.sum())
-      weights = np.where(above, weights * spare / weights[above].sum(), weights)
+    # Taking that room can push another weight under, so repeat until none is.
+    low = np.zeros(values.size, dtype=bool)
+    while (below := ~decided & ~low & (weights < floor)).any():
+      low |= below
+      above = ~decided & ~low
+      weights = np.where(low, floor, weights)
+      weights = np.where(above, weights * (1.0 - floor * int(low.sum())) / weights[above].sum(), weights)
   return ModelScreen(weights=weights, decided=decided, live=live, best=best, margins=margins)

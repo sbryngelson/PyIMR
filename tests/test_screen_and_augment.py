@@ -60,6 +60,12 @@ def test_a_huge_gap_does_not_overflow():
   assert screen.weights[0] == pytest.approx(1.0)
 
 
+def test_paying_for_one_floored_model_does_not_push_another_under():
+  """Lifting 0.05 to 0.30 took its room from 0.31 too, which came back at 0.228."""
+  weights = screen_models(np.log([0.64, 0.31, 0.05]), floor=0.3).weights
+  assert weights == pytest.approx([0.4, 0.3, 0.3])
+
+
 def test_the_floor_keeps_a_live_model_from_vanishing():
   """The floor must survive normalisation, which is where the first attempt lost it."""
   screen = screen_models([0.0, -4.9], decisive=5.0, floor=1e-2)

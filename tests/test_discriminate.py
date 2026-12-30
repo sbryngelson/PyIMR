@@ -214,6 +214,29 @@ def test_capping_stops_a_dead_parameter_from_buying_evidence():
                 <= laplace_log_evidence(residual, live, 1.0, cap_at_prior=True) + 1e-9)
 
 
+@pytest.mark.parametrize("seed", range(12))
+def test_two_parameters_the_data_cannot_separate_score_the_same_whatever_the_roundoff(seed):
+    """Collinear columns make `J^T J` singular, with an eigenvalue of about -1e-13 or +1e-13.
+
+    The sign is roundoff. It used to decide whether the capped form refused the fit and whether
+    the uncapped one returned a number 13 to 18 nats too high instead of refusing.
+    """
+    rng = np.random.default_rng(seed)
+    residual, live = rng.normal(0.0, 1.0, 40), rng.normal(0.0, 30.0, (40, 3))
+    twin = np.column_stack([live, 0.7 * live[:, 0]])
+    # the twin pair is one direction of length sqrt(1 + 0.7^2) times the original
+    merged = np.column_stack([np.sqrt(1.49) * live[:, 0], live[:, 1:]])
+    assert (laplace_log_evidence(residual, twin, 1.0, cap_at_prior=True)
+            == pytest.approx(laplace_log_evidence(residual, merged, 1.0, cap_at_prior=True), abs=1e-9))
+    with pytest.raises(ValueError, match="singular"):
+        laplace_log_evidence(residual, twin, 1.0)
+
+
+def test_more_parameters_than_samples_is_singular():
+    with pytest.raises(ValueError, match="singular"):
+        laplace_log_evidence(np.zeros(3), np.random.default_rng(0).normal(size=(3, 5)), 1.0)
+
+
 def test_capping_leaves_a_well_determined_fit_almost_alone():
     """The cap must bite only where a direction is wider than its prior, or it would be a
     silent rescaling of every evidence in the package.

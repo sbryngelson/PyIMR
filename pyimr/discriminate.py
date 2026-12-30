@@ -116,24 +116,25 @@ def laplace_log_evidence(residual, jacobian, deviation, *, cap_at_prior=False, l
   samples, parameters = matrix.shape
   normalization = (float(log_determinant) if log_determinant is not None
                    else float(np.sum(np.log(2.0 * np.pi * np.broadcast_to(scale, (samples,)) ** 2))))
-  information = matrix.T @ matrix
+  # From the singular values of J, not from `J^T J`: forming the product rounds a direction the
+  # data cannot see to an eigenvalue of either sign, so half of such fits were refused when
+  # capped, and half passed as nonsingular, with a large reward, when not.
+  singular = np.linalg.svd(matrix, compute_uv=False)
   if cap_at_prior:
     # A posterior cannot be wider than the prior it came from, so each eigendirection's
     # factor `sqrt(2 pi / lambda)` caps at 1: a direction the data cannot see then costs
     # nothing and buys nothing. Uncapped it goes to infinity as `lambda -> 0` and REWARDS
     # the useless parameter -- on a one-mode record the two-mode model won by 29.7 nats
     # exactly where its second arm did nothing, and lost by 2.6 where the arm did work.
-    eigenvalues = np.linalg.eigvalsh(information)
-    if np.any(eigenvalues < 0.0): raise ValueError("J^T J is not positive semidefinite")
-    occam = float(np.sum(np.minimum(0.0, 0.5 * np.log(2.0 * np.pi / np.maximum(eigenvalues, 1e-300)))))
+    occam = float(np.sum(np.minimum(0.0, 0.5 * np.log(2.0 * np.pi) - np.log(np.maximum(singular, 1e-150)))))
     return float(-0.5 * misfit @ misfit - 0.5 * normalization + occam)
 
-  sign, magnitude = np.linalg.slogdet(information)
-  if sign <= 0: raise ValueError("J^T J is singular: the fit does not determine every parameter")
+  if parameters > samples or singular[-1] <= max(matrix.shape) * np.finfo(float).eps * singular[0]:
+    raise ValueError("J^T J is singular: the fit does not determine every parameter")
   return float(-0.5 * misfit @ misfit
                - 0.5 * normalization
                + 0.5 * parameters * np.log(2.0 * np.pi)
-               - 0.5 * magnitude)
+               - np.sum(np.log(singular)))
 
 @dataclass(frozen=True, slots=True)
 class DiscriminationEvaluation:

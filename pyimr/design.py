@@ -121,8 +121,10 @@ def _time_gradient(inference, unit, variance):
   return np.einsum("ij,ij->i", scaled_rate, np.linalg.solve(matrix, scaled.T).T)
 
 def information_time_gradient(inference, *, draws=128, seed=0, prior_variance=None):
-  """Prior-averaged `d(EIG)/d(observation time)`, one entry per observed value."""
+  """Prior-averaged `d(EIG)/d(observation time)`, one entry per observed value. Independent noise only."""
   if not isinstance(inference, PreparedInference): raise TypeError("inference must be a PreparedInference")
+  if any(item.correlation_time_s is not None for item in inference._observations):
+    raise NotImplementedError("no time gradient for correlated noise: moving a time also changes the noise covariance")
   positive_integer("draws", draws)
   if prior_variance is None:
     variance = np.full(inference.size, UNIFORM_VARIANCE)

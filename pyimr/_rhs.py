@@ -10,7 +10,7 @@ from ._arrays import at_set
 from ._config import ENTHALPY_FORMS, SECOND_ORDER_THETA, StateLayout
 from ._materials import _stress_state_count
 from ._stress import _distributed_stress, _stress
-from ._thermal import _apply_thermal_boundaries, _dissipation, _distributed_dissipation, _mie_gruneisen
+from ._thermal import _apply_thermal_boundaries, _dissipation, _distributed_dissipation, _mie_gruneisen, kirchhoff_theta
 
 __all__ = ["RhsArgs", "_pinf", "_rhs", "_rhs_args", "_sampled_pressure"]
 
@@ -145,7 +145,6 @@ def _rhs(
     alpha_g, beta_g, chi = p["alpha_g"], p["beta_g"], p["chi"]
     if masstrans:
       assert kv is not None  # masstrans => the vapour field was sliced out above
-      # T below uses the stale kv[-1]. IMRv2's own one-step lag, replicated deliberately.
       alpha_v, beta_v = p["alpha_v"], p["beta_v"]
       Rv_star, Rg_star = p["Rv_star"], p["Rg_star"]
       Rva_diff = Rv_star - Rg_star
@@ -154,6 +153,12 @@ def _rhs(
       ddtheta = D2 @ theta
       dkv = D1 @ kv
       ddkv = D2 @ kv
+      # `theta` depends on `kv` as well as on `T`, so its gradient is not the heat flux: take the
+      # `kv` part off. IMRv2 keeps it (docs/upstream.md).
+      theta_kv = kirchhoff_theta(T, alpha_v - alpha_g, beta_v - beta_g)
+      Kstar = kv * (alpha_v * T + beta_v) + (1.0 - kv) * (alpha_g * T + beta_g)
+      dtheta = dtheta - theta_kv * dkv  # K dT/dy
+      ddtheta = ddtheta - theta_kv * ddkv - ((alpha_v - alpha_g) * T + beta_v - beta_g) * dtheta / Kstar * dkv  # div(K grad T)
       Rmix = kv * Rv_star + (1.0 - kv) * Rg_star
       RDkv = (Rva_diff / Rmix) * dkv
       Pdot = (
@@ -162,16 +167,13 @@ def _rhs(
         * (chi * (kappa - 1.0) * dtheta[-1] / R - kappa * P * Rd + kappa * P * Fom * Rv_star * dkv[-1] / (R * Rmix[-1] * (1.0 - kv[-1])))
       )
       Uvel = (chi / R * (kappa - 1.0) * dtheta - ygrid * R * Pdot / 3.0) / (kappa * P) + Fom / R * RDkv
-      Kstar_g = alpha_g * T + beta_g
-      Kstar_v = alpha_v * T + beta_v
-      Kstar = kv * Kstar_v + (1.0 - kv) * Kstar_g
       nonlinear_term = (chi * ddtheta / R**2 + Pdot) * (p["kapover"] * Kstar * T / P)
       advection_term = -dtheta * (Uvel - ygrid * Rd) / R
       mass_diffusion = (Fom / R**2) * (Rva_diff / Rmix) * dkv * dtheta
-      thetadot = at_set(advection_term + nonlinear_term + mass_diffusion, -1, 0.0)
       nonlinear_diffusion = dkv * (dtheta / (Kstar * T) + RDkv)
       advection_term2 = (Uvel - Rd * ygrid) / R * dkv
       kvdot = at_set(Fom / R**2 * (ddkv - nonlinear_diffusion) - advection_term2, -1, 0.0)
+      thetadot = at_set(advection_term + nonlinear_term + mass_diffusion + theta_kv * kvdot, -1, 0.0)
     else:
       dtheta = D1 @ theta
       ddtheta = D2 @ theta

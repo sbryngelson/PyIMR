@@ -2,7 +2,7 @@
 
 Defects found in IMRv2 at `dea31cd`, reproduced with MATLAB R2025a via
 `tools/gen_imrv2_cases.m` and `tools/probe_viscosity.m` except where an entry says it was
-read from the source. The ten are listed below;
+read from the source. The eleven are listed below;
 the original scoping notes are in git history, in a `PLAN.md` retired in #218.
 
 - **Giesekus and linear PTT cannot be run.** `f_call_params.m` dispatches
@@ -72,6 +72,15 @@ the original scoping notes are in git history, in a `PLAN.md` retired in #218.
   coupled cases. With `medtherm = 0` the wall stays at `T8` and nothing changes.
   A second implementation returns IMRv2's trajectories to `2e-04` with the division put
   back (`tests/test_vapor_transport.py`).
+- **A gradient of vapour is counted as a flux of heat.** The gas is integrated in the
+  Kirchhoff variable `theta`, whose slope is `K dT/dy` only while the conductivity depends on
+  `T` alone. With mass transfer it depends on `kv` too, so
+  `d theta/dy = K dT/dy + (d theta/d kv) d kv/dy`, and `f_imr_fd.m` (read from the source) uses
+  the whole of it as the heat flux in `Pdot`, `Uvel`, both transport equations and the wall
+  balance. It also forms the wall value with the starting vapour fraction. The air in the
+  bubble then settles 2.7% too high with a cold wall and 1.5% with a warm one, on every grid;
+  corrected, the error goes to zero with `Nt`. `R/R0` moves by `7e-03` on the pinned cold-wall
+  case. The same equations written in `T`, with no transform, converge to the corrected ones.
 
 These are the reason several PyIMR models are validated by reduction limit
 rather than against a pinned upstream trajectory: for those models, no working
@@ -106,16 +115,15 @@ differentiate the boundary solve.
 `if bubtherm && masstrans` branch: a wall vapour mass fraction field `kv(y, t)`,
 a `kv`-weighted mixture conductivity and diffusivity, extra mass-transfer terms
 in `Pdot`/`Uvel`/`thetadot`, and a `kvdot` equation. `kv[-1]` is set
-algebraically each RHS call from vapour-liquid equilibrium using a `T[-1]`
-computed from the **stale, pre-update** `kv[-1]` — IMRv2's own one-step lag,
-replicated exactly rather than reconciled.
+algebraically each RHS call from vapour-liquid equilibrium. IMRv2 finds the wall
+temperature from the `kv[-1]` of the starting state, which never evolves; here `kv[-1]`,
+`T[-1]` and `theta[-1]` agree with one another.
 
-With `medtherm = 0` and mass transfer on, `theta[-1]` never evolves, so
-`T[-1] == 1` identically and no wall solve is needed. With both on, `theta[-1]`
-comes from a coupled root-find (`_wall_theta_bw_full`) that enforces
-vapour-mass-flux continuity alongside heat flux; no closed form exists there,
-because the vapour fraction puts `Tw` inside `pvsat`. `alpha_m` in that solve
-uses the stale `kv[-1]` too, same lag. Forward sensitivities cover it.
+With `medtherm = 0` and mass transfer on, the wall stays at its starting temperature and
+no wall solve is needed. With both on, `theta[-1]` comes from a coupled root-find
+(`_wall_theta_bw_full`) that enforces vapour-mass-flux continuity alongside heat flux; no
+closed form exists there, because the vapour fraction puts `Tw` inside `pvsat`. Forward
+sensitivities cover it.
 
 ## Deliberate numerical divergence
 

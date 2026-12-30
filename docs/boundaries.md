@@ -37,9 +37,9 @@ Where PyIMR stops, and where it deliberately parts company with IMRv2.
 - `gilmore` with any `liquid_eos` **diverges from IMRv2**, which leaves $(1-\dot R/C)$
   off the enthalpy rate; see [upstream.md](upstream.md). `tests/ref_radial4.csv` and
   `tests/ref_radial4_zener.csv` are kept as records of that omission, not as targets.
-- `masstrans` with `medtherm` **diverges from IMRv2**, which divides the vapour's share of
-  `Pdot` by the wall temperature; see [upstream.md](upstream.md).
-  `tests/ref_masstrans_medtherm.csv`, `ref_coupled_*.csv` and `ref_collapse_zener.csv` are
+- `masstrans` **diverges from IMRv2**, which mistakes part of the vapour gradient for a heat
+  flux and, with `medtherm`, divides the vapour's share of `Pdot` by the wall temperature; see
+  [upstream.md](upstream.md). `tests/ref_masstrans.csv`, `ref_masstrans_medtherm.csv`, `ref_coupled_*.csv` and `ref_collapse_zener.csv` are
   kept as records of that, not as targets.
 
 ## Reference implementation
@@ -48,8 +48,8 @@ PyIMR reproduces IMRv2 except where upstream is wrong. One divergence is
 numerical rather than a defect fix: the `Zener` acceleration coefficient, which
 makes two Zener reference trajectories regression pins rather than cross-checks (#174).
 
-Ten defects were found at `dea31cd`. Eight were reproduced with MATLAB R2025a via
-`tools/gen_imrv2_cases.m`; the Gilmore factor and the vapour error were read from the
+Eleven defects were found at `dea31cd`. Eight were reproduced with MATLAB R2025a via
+`tools/gen_imrv2_cases.m`; the Gilmore factor and the two vapour errors were read from the
 source and shown to account for the saved trajectories. Each correction is validated against something other
 than upstream -- a closed form, an independent equation of state, a separate solver, or
 a reduction limit. The wrong Mie-Gruneisen root, the non-functional non-Newtonian viscosity

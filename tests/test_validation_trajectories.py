@@ -80,7 +80,7 @@ _EXTENDED: list[tuple[str, dict[str, Any], str]] = [
   ("vapor=1 (T=298.15K)", dict(vapor=1, T8=298.15), "ref_vapor.csv"),
   ("bubtherm=1 (thermal PDE)", dict(bubtherm=1, Nt=25, thermal="fd"), "ref_bubtherm.csv"),
   ("medtherm=1 (liquid layer)", dict(bubtherm=1, medtherm=1, Nt=25, Mt=25, thermal="fd"), "ref_medtherm.csv"),
-  # The runs with mass transfer and a warm wall are in test_vapor_transport.py: IMRv2 has an error there.
+  # The runs with mass transfer are in test_vapor_transport.py: IMRv2 has two errors there.
   ("no constitutive stress", dict(material=pyimr.NoStress()), "ref_stress0.csv"),
   ("quadratic Zener", dict(material=pyimr.QuadraticZener(2500.0, 0.1, 2 * T0, 0.4 * T0, 0.25)), "ref_stress4.csv"),
   ("keller-enthalpy/tait", dict(dynamics="keller-enthalpy", liquid_eos="tait"), "ref_radial3.csv"),
@@ -113,17 +113,6 @@ def test_memoryless_collapse_is_refused():
     pyimr.simulate(
       reference_times(), pyimr.SimulationConfig(R0=R0, Req=REQ, material=NHKV, collapse=pyimr.CollapseInitialization(), **_FULL)
     )
-
-
-def test_masstrans_diverges_from_upstream_by_the_kirchhoff_correction(measured):
-  """Bounded, so a future regression cannot hide inside an expected divergence."""
-  options: dict[str, Any] = dict(bubtherm=1, vapor=1, masstrans=1, Nt=25, thermal="fd")
-  computed = solve_radius(reference_times(), NHKV, **options)
-  upstream = reference("ref_masstrans.csv")
-  worst, typical = deviation(upstream, computed), median_deviation(upstream, computed)
-  measured("masstrans vs upstream (#75)", f"max|dR|={worst:.2e}  median={typical:.2e}")
-  assert worst < 1e-3, "divergence from upstream grew beyond the Kirchhoff correction"
-  assert typical > 1e-5, "no divergence at all -- is the correction still applied?"
 
 
 @pytest.fixture(scope="module")

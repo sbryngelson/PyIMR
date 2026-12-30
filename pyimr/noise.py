@@ -498,7 +498,11 @@ def discrepancy(residual, jacobian, *, absorbed_ratio=1.0, tolerance=1e-2):
   defensible default and is not conservative -- nothing forbids the invisible component being
   larger.
 
-  `residual` must be whitened by the standard error of the MEAN, `spread / sqrt(trials)`, when
+  `residual` is data minus model, `y - m`. Nothing here depends on its sign, but `identifiable`
+  carries it to `enrichment_overlap`, which does. `LikelihoodEvaluation.residual` is `m - y`, so
+  negate that one first.
+
+  It must be whitened by the standard error of the MEAN, `spread / sqrt(trials)`, when
   `y` is an average over repeats. Dividing by `spread` instead understates the misfit by
   `sqrt(trials)` and is the same omission `lack_of_fit` exists to correct.
 
@@ -584,7 +588,8 @@ def enrichment_overlap(identifiable, jacobian, directions, *, one_sided=True):
   SIGN, WHICH IS NOT A DETAIL. Most enrichment amplitudes are one-sided -- a Maxwell arm's
   share, a stiffening coefficient and a switched-on transport term are all non-negative -- so
   a candidate whose direction ANTI-aligns with the discrepancy cannot reduce it at any
-  admissible amplitude. Scoring `|cos|` treats such a candidate as promising: measured on
+  admissible amplitude. This reads `identifiable` as data minus model: built from the
+  `m - y` that `LikelihoodEvaluation.residual` holds, every verdict is reversed. Scoring `|cos|` treats such a candidate as promising: measured on
   these records, a second relaxation arm scored 58% at 23 C from a cosine of
   -0.762, and it can only ever make the residual worse. `reachable` marks the sign, `best`
   skips what is unreachable, and `one_sided=False` restores the symmetric reading for an

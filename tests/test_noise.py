@@ -619,6 +619,19 @@ def test_a_wrong_signed_candidate_cannot_help_however_large_its_overlap():
   assert got.joint == pytest.approx(0.64)
 
 
+def test_the_physics_that_made_the_data_is_reachable_from_data_minus_model():
+  """Pins the sign convention: data built with a POSITIVE amount of the missing physics."""
+  from pyimr.noise import discrepancy, enrichment_overlap
+
+  jacobian, missing, _ = _orthonormal_setup(np.random.default_rng(7))
+  model = jacobian @ np.array([1.0, -2.0, 0.5])
+  data = model + 3.0 * missing
+  right = discrepancy(data - model, jacobian).identifiable
+  assert enrichment_overlap(right, jacobian, {"missing": missing}).joint == pytest.approx(1.0)
+  wrong = discrepancy(model - data, jacobian).identifiable
+  assert enrichment_overlap(wrong, jacobian, {"missing": missing}).best is None
+
+
 def test_a_two_sided_amplitude_may_use_either_direction():
   """`one_sided=False` is for an amplitude that genuinely can take either sign."""
   import numpy as np

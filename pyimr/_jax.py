@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from ._config import CANNOT_ADVANCE, SINGULAR, InitialState, PhysicalParameters, SimulationError, SolverStats, operator_name
-from ._materials import Zener
+from ._materials import InstantaneousMaterial, Zener
 
 __all__ = ["CONFIG_PATHS", "INITIAL_PATHS", "PHYSICS_PATHS", "SCALE_PATHS", "TracedOutputs", "ensemble_states_jax", "integrate_jax", "sensitivities_jax", "state_tangents_jax"]
 
@@ -510,13 +510,18 @@ def sensitivities_jax(problem, times, paths, at=None, values_only=False):
     else:
       pressure = states[:, layout.pressure]
     distributed = problem.distributed_stress
-    if distributed is None:
+    if isinstance(config.material, InstantaneousMaterial):
+      # one time at a time, because its quadrature would broadcast its nodes against the times
+      stress = jax.vmap(lambda y: _stress(config.material, p, y[0], y[1], None, problem.instantaneous_material, False, xp=jnp)[0])(states)
+    elif distributed is None:
       stress = _stress(config.material, p, radius, velocity, stress_state, problem.instantaneous_material, False, xp=jnp)[0]
     else:
       stress = jax.vmap(lambda y: _distributed_stress_integral(distributed, p, y[0], y[1], y[layout.stress], xp=jnp))(states)
     length = scalars["R0"]
+    # `NoStress` returns a bare zero
+    stress_pa = jnp.broadcast_to(stress, radius.shape) * p["P8"]
     derived = jnp.stack(
-      [radius, radius * length, velocity * length / p["t0"], pressure * p["P8"], stress * p["P8"]], axis=1
+      [radius, radius * length, velocity * length / p["t0"], pressure * p["P8"], stress_pa], axis=1
     )
     fields = _thermal_fields(states, p, problem, medium, jnp, _apply_thermal_boundaries, scalars["T8"])
     return (states, derived, *fields, solution.stats["num_steps"])

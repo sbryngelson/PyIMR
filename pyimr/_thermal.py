@@ -7,7 +7,7 @@ from scipy.optimize import brentq
 
 from ._arrays import at_set
 from ._materials import InstantaneousMaterial, NoStress, QuadraticKelvinVoigt
-from ._stress import _elastic_integrand, _viscosity_and_tangent
+from ._stress import _elastic_integrand, _law_from_groups, _viscosity_and_tangent
 
 __all__ = [
   "_GAM_TAIT",
@@ -87,15 +87,16 @@ def _far_field_singular_index(xi) -> int:
 def _instantaneous_dissipation(material, p, R, Rd, yT, yT3, iyT3, *, xp=np):
   strain_rate = Rd / R * iyT3
   heating = xp.zeros_like(yT)
-  if material.elastic is not None:
+  elastic, viscous = _law_from_groups(material.elastic, p, "el"), _law_from_groups(material.viscous, p, "vi")
+  if elastic is not None:
     reference_radius = xp.cbrt(xp.maximum(R**3 * (yT3[:-1] - 1.0) + p["req"] ** 3, 1e-30))
     stretch = at_set(xp.ones_like(yT), slice(None, -1), R * yT[:-1] / reference_radius)
-    integrand = _elastic_integrand(material.elastic, stretch, p["P8"], xp=xp)
+    integrand = _elastic_integrand(elastic, stretch, p["P8"], xp=xp)
     stress_difference = 0.5 * integrand * stretch * (stretch**3 - 1.0)
     heating -= 2.0 * strain_rate * stress_difference
-  if material.viscous is not None:
+  if viscous is not None:
     shear_rate = 2.0 * xp.sqrt(3.0) * abs(strain_rate) / p["t0"]
-    viscosity, _ = _viscosity_and_tangent(material.viscous, shear_rate, xp=xp)
+    viscosity, _ = _viscosity_and_tangent(viscous, shear_rate, xp=xp)
     heating += 12.0 * viscosity / p["viscosity_scale"] * strain_rate**2
   return p["Br"] * heating
 

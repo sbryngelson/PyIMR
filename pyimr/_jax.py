@@ -362,7 +362,7 @@ def sensitivities_jax(problem, times, paths, at=None, values_only=False):
   jax, jnp, diffrax = _jax()
   from ._prepare import _material_scales, forcing_with_parameters, initial_state_vector, medium_with_parameters, params
   from ._rhs import _rhs, _rhs_args
-  from ._stress import _stress
+  from ._stress import _distributed_stress_integral, _stress
   from ._thermal import _apply_thermal_boundaries
 
   config = problem.config
@@ -414,7 +414,11 @@ def sensitivities_jax(problem, times, paths, at=None, values_only=False):
       pressure = (p["Pb"] - p["Pv"]) * radius ** (-3.0 * p["kappa"]) + p["Pv"]
     else:
       pressure = states[:, layout.pressure]
-    stress = _stress(config.material, p, radius, velocity, stress_state, problem.instantaneous_material, False, xp=jnp)[0]
+    distributed = problem.distributed_stress
+    if distributed is None:
+      stress = _stress(config.material, p, radius, velocity, stress_state, problem.instantaneous_material, False, xp=jnp)[0]
+    else:
+      stress = jax.vmap(lambda y: _distributed_stress_integral(distributed, p, y[0], y[1], y[layout.stress], xp=jnp))(states)
     length = scalars["R0"]
     derived = jnp.stack(
       [radius, radius * length, velocity * length / p["t0"], pressure * p["P8"], stress * p["P8"]], axis=1

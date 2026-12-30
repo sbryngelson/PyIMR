@@ -84,3 +84,25 @@ def test_an_off_equilibrium_start_still_yields_a_tangent(measured):
   error = float(np.linalg.norm(tangent - difference) / np.linalg.norm(difference))
   measured("off-equilibrium start tangent", f"rel={error:.2e}")
   assert error < 1e-4
+
+
+@pytest.mark.parametrize("quadrature", ["gauss", "trapezoid"])
+@pytest.mark.parametrize(("build", "knob"), [(pyimr.Giesekus, "mobility"), (pyimr.LinearPTT, "extensibility")], ids=["giesekus", "linear-ptt"])
+def test_distributed_memory_sensitivities_match_centered_differences(build, knob, quadrature, measured):
+  """Radius and stress, both: these crashed forming the stress, after the solve had succeeded."""
+  times = np.linspace(0.0, 40e-6, 40)
+
+  def configured(value):
+    material = build(0.1, 80e-6, 16e-6, value, points=12, quadrature=quadrature)
+    return pyimr.SimulationConfig(R0=225e-6, Req=37.5e-6, material=material, dynamics="keller-miksis", rtol=1e-10, atol=1e-12)
+
+  traced = pyimr.simulate_with_sensitivities(times, configured(0.2), [f"material.{knob}"])
+  forward = pyimr.simulate(times, configured(0.2))
+  step = 1e-4
+  above, below = (pyimr.simulate(times, configured(0.2 + sign * step)) for sign in (1.0, -1.0))
+  for field in ("radius_ratio", "stress_integral_pa"):
+    assert np.allclose(getattr(traced.simulation, field), getattr(forward, field), rtol=1e-6)
+    centered = (np.asarray(getattr(above, field)) - np.asarray(getattr(below, field))) / (2.0 * step)
+    error = np.abs(getattr(traced, field)[:, 0] - centered).max() / np.abs(centered).max()
+    measured(f"{build.__name__} {quadrature} d{field}/d{knob}", f"{error:.2e}")
+    assert error < 1e-4

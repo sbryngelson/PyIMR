@@ -2,7 +2,7 @@
 
 Defects found in IMRv2 at `dea31cd`, reproduced with MATLAB R2025a via
 `tools/gen_imrv2_cases.m` and `tools/probe_viscosity.m` except where an entry says it was
-read from the source. The nine are listed below;
+read from the source. The ten are listed below;
 the original scoping notes are in git history, in a `PLAN.md` retired in #218.
 
 - **Giesekus and linear PTT cannot be run.** `f_call_params.m` dispatches
@@ -27,9 +27,9 @@ the original scoping notes are in git history, in a `PLAN.md` retired in #218.
   and carries that straight into the initial stress. Upstream's `Szero` is
   `-0.1600469117` against `-0.1599451098` here -- a 1.02e-04 offset equivalent
   to sampling 1.9e-03 before the peak, where the radius is only 2.06e-06 lower.
-  That single number accounts for the whole 1.55e-03 deviation on the pinned
-  collapse-Zener trajectory; injecting upstream's own `Szero` reproduces it at
-  2.08e-05. PyIMR root-finds `v = 0` instead, which is O(tol).
+  That single number accounted for the whole 1.55e-03 deviation on the pinned
+  collapse-Zener trajectory while `Pdot` still matched upstream's; injecting upstream's own
+  `Szero` reproduced it at 2.08e-05. PyIMR root-finds `v = 0` instead, which is O(tol).
 - **The Mie-Gruneisen branch takes the wrong root of its own density
   quadratic.** `a*mu^2 + b*mu + A = 0` has roots tending to `0` and `-1/nog`
   as `A -> 0`; `f_radial_eq.m` takes `(-b + sqrt(d))/(2a)`, which is the
@@ -63,6 +63,15 @@ the original scoping notes are in git history, in a `PLAN.md` retired in #218.
   `R/R0` by `1.3e-02` on the pinned neo-Hookean case and `8.7e-02` on the Zener one.
   An independent SI solver agrees with the corrected form to `1e-9`, and with IMRv2's
   trajectory to `1e-05` once the factor is taken out (`tests/test_gilmore.py`).
+- **Evaporation changes the pressure by the wrong amount when the wall warms.**
+  `f_imr_fd.m` (read from the source) divides the vapour term of `Pdot` by the wall
+  temperature. The vapour flux is `rho D grad(kv) / (1 - kv)` and carries enthalpy in
+  proportion to `T`, so with `P = rho Rmix T` the temperature cancels. The term is too small
+  whenever the wall is hot, and the air in the bubble, which cannot leave, grew by about a third in
+  one collapse and rebound, on every grid. The correction moves `R/R0` by `3e-02` on the pinned
+  coupled cases. With `medtherm = 0` the wall stays at `T8` and nothing changes.
+  A second implementation returns IMRv2's trajectories to `2e-04` with the division put
+  back (`tests/test_vapor_transport.py`).
 
 These are the reason several PyIMR models are validated by reduction limit
 rather than against a pinned upstream trajectory: for those models, no working

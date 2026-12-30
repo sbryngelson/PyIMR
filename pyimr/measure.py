@@ -271,8 +271,8 @@ def apportion(weights, runs, matrices=None, *, criterion=None, utility=None, ble
       share = np.where(np.isin(np.arange(share.size), support), share, 0.0)
       share = share / share.sum()
 
-  # how far each candidate sits above (>1) or below (<1) the share it was promised: the
-  # apportionment rule moves a run from the largest of these to the smallest
+  # how far each candidate sits above (>1) or below (<1) the share it was promised: a run is added
+  # where this is smallest, and taken where it would still be largest afterwards
   def ratio(counts, where): return counts[where] / (runs * share[where])
 
   best = None
@@ -286,7 +286,7 @@ def apportion(weights, runs, matrices=None, *, criterion=None, utility=None, ble
       if excess > 0:
         movable = support[counts[support] > replicates]
         if movable.size == 0: break
-        counts[movable[np.argmax(ratio(counts, movable))]] -= 1
+        counts[movable[np.argmax(ratio(counts - 1, movable))]] -= 1
         excess -= 1
       else:
         counts[support[np.argmin(ratio(counts, support))]] += 1

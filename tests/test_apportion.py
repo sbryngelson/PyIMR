@@ -127,3 +127,19 @@ def test_an_allocation_that_drops_settings_pays_for_them():
   exact, ideal = (np.linalg.det(np.tensordot(w, matrices, axes=(0, 0))) for w in (got.counts / 6, weights))
   assert got.efficiency == pytest.approx((exact / ideal) ** (1.0 / 3.0), rel=1e-9)
   assert got.efficiency < 0.5
+
+
+def _allocations(runs, settings):
+  if settings == 1: yield (runs,)
+  for first in range(1, runs - settings + 2) if settings > 1 else ():
+    for rest in _allocations(runs - first, settings - 1): yield (first, *rest)
+
+
+@pytest.mark.parametrize("weights, runs", [
+  ([0.155, 0.106, 0.07, 0.408, 0.261], 7), ([0.429, 0.284, 0.008, 0.001, 0.278], 7), ([0.4, 0.3, 0.2, 0.1], 9),
+])
+def test_the_allocation_has_the_best_smallest_ratio(weights, runs):
+  """Against every allocation. Taking a run from the largest `n/w`, not the largest `(n-1)/w`, missed the first two."""
+  promised = runs * np.array(weights) / np.sum(weights)
+  best = max(np.min(np.array(counts) / promised) for counts in _allocations(runs, len(weights)))
+  assert np.min(apportion(weights, runs).counts / promised) == pytest.approx(best, rel=1e-12)

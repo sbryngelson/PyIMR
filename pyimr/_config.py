@@ -102,7 +102,7 @@ class PhysicalParameters:
   # Noble-Abel stiffened gas, for liquid water (Le Metayer & Saurel 2016). The covolume is
   # what Tait lacks: molecules of finite size, so the liquid cannot be compressed past
   # `v -> b`. At `b = 0` NASG IS Tait with `gamma <-> n` and `p_inf <-> B`, which is the
-  # reduction `tests/test_nasg.py` pins to round-off.
+  # reduction `tests/test_radial_family.py` pins to round-off.
   nasg_exponent: float = 1.19
   nasg_pressure_pa: float = 7.028e8
   nasg_covolume_m3_kg: float = 6.61e-4

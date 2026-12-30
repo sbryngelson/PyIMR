@@ -248,3 +248,19 @@ def test_questions_that_share_a_name_are_refused():
   """The report is keyed by name, so the second question replaced the first and was counted twice."""
   with pytest.raises(ValueError, match="share the name"):
     expected_gain(np.diag([1.0, 100.0]), [Question("m", (0,)), Question("m", (1,))])
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_a_confounded_coordinate_needs_infinite_runs(seed):
+  """Roundoff in `J^T J` leaves a little false information, which enough runs then multiplied into an answer."""
+  draw = np.random.default_rng(seed)
+  jacobian = 3000.0 * draw.normal(size=(50, 2))
+  jacobian = np.column_stack([jacobian, jacobian @ draw.normal(size=2)])
+  matrix = jacobian.T @ jacobian
+  assert runs_to_settle(matrix, 2, budget=1000) == (float("inf"), 0.0)
+
+  # the direction the data never see keeps its prior: its share of the coordinate is the floor
+  blind = np.linalg.svd(jacobian)[2][-1]
+  runs, achieved = runs_to_precision(matrix, 2, 0.5 * abs(blind[2]), budget=10**9)
+  assert runs == float("inf")
+  assert achieved == pytest.approx(abs(blind[2]), rel=1e-6)

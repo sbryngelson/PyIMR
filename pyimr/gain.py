@@ -168,6 +168,18 @@ def lack_of_fit_degrees(counts, parameters):
           settings - parameters, int(supported.sum() - settings))
 
 
+def _unseen(information):
+  """`(null, scale)`: directions with no information, as columns `null / scale`, up to roundoff.
+
+  Found on a unit diagonal, so a coordinate with little information is not taken for one with none.
+  """
+  scale = np.sqrt(np.maximum(np.diag(information), 0.0))
+  scale = np.where(scale > 0.0, scale, 1.0)
+  values, vectors = np.linalg.eigh(information / np.outer(scale, scale))
+  tolerance = 10.0 * information.shape[0] * np.finfo(float).eps * max(float(values[-1]), 0.0)
+  return vectors[:, values <= tolerance], scale
+
+
 def _profiled(information, coordinate):
   """Information about one coordinate with every other one unknown and fitted out.
 
@@ -179,6 +191,7 @@ def _profiled(information, coordinate):
   rest = [i for i in range(information.shape[0]) if i != coordinate]
   own = float(information[coordinate, coordinate])
   if not rest: return own
+  if np.linalg.norm(_unseen(information)[0][coordinate]) > np.sqrt(np.finfo(float).eps): return 0.0
   cross = information[rest, coordinate]
   block = information[np.ix_(rest, rest)]
   try:
@@ -258,9 +271,17 @@ def runs_to_precision(per_run, coordinate, target, *, budget=None):
   target = positive_scalar("target", target)
   if target >= 1.0: raise ValueError("target must be tighter than the unit prior it is measured against")
 
+  # Directions the data never see keep the unit prior. They are held out of the inverse, where
+  # `runs` would multiply the roundoff left in them until it passed for information.
   size = matrix.shape[0]
+  null, scale = _unseen(matrix)
+  hidden = null.shape[1]
+  axes = np.linalg.qr(null / scale[:, None], mode="complete")[0] if hidden else np.eye(size)
+  floor, row = float(np.sum(axes[coordinate, :hidden]**2)), axes[coordinate, hidden:]
+  seen = axes[:, hidden:].T @ matrix @ axes[:, hidden:]
+
   def deviation(runs):
-    return float(np.sqrt(np.linalg.inv(np.eye(size) + runs * matrix)[coordinate, coordinate]))
+    return float(np.sqrt(floor + row @ np.linalg.solve(np.eye(size - hidden) + runs * seen, row)))
 
   runs = float("inf")
   if deviation(1e12) <= target:                 # bisect: the deviation falls monotonically

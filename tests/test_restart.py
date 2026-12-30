@@ -198,3 +198,34 @@ def test_a_second_time_grid_of_the_same_length_is_solved_on_its_own_times(route)
   for end in (10e-6, 25e-6):
     times = np.linspace(0.0, end, 31)
     np.testing.assert_allclose(states(times), problem.solve_states(times), atol=1e-9, rtol=1e-9)
+
+
+_PULSE = {"wave_type": 1, "pA": -3e5, "TW": 5e-8, "DT": 1.5e-5}
+
+
+@pytest.mark.parametrize("route", ["ensemble", "tangents"])
+def test_the_step_ceiling_reaches_the_ensemble_and_the_tangents(route):
+  """A bubble at rest takes long steps, straight over a pulse that only `max_step_s` makes the solver see."""
+  problem = pyimr.prepare(pyimr.SimulationConfig(REQ, REQ, NHKV, rtol=1e-9, atol=1e-11, max_step_s=2e-8, **_PULSE))
+  times = np.linspace(0.0, 30e-6, 31)
+  expected = problem.solve_states(times)
+  assert np.abs(expected[:, 0] - 1.0).max() > 1e-3, "the pulse must move the bubble, or this shows nothing"
+  if route == "ensemble": states = problem.solve_ensemble(expected[0][None], times)[0][0]
+  else: states = problem.state_tangents(times)[0]
+  np.testing.assert_allclose(states, expected, atol=1e-8)
+
+
+@pytest.mark.parametrize("guard", [{"min_radius_ratio": 0.5}, {"max_wall_mach": 1e-3}], ids=["floor", "ceiling"])
+def test_a_guard_stops_an_ensemble_member_and_a_tangent(guard):
+  """Both guards were dropped here, so a state `simulate` refuses came back as an answer."""
+  problem = _problem(dynamics="keller-miksis", **guard)
+  times = np.linspace(0.0, 60e-6, 61)
+  moving = np.asarray(problem.initial_state, dtype=float)
+  resting = np.array([problem.parameters["req"], 0.0])  # at equilibrium, so it never meets the ceiling
+  with pytest.raises(pyimr.SimulationError, match=next(iter(guard))):
+    problem.state_tangents(times)
+  with pytest.raises(pyimr.SimulationError, match="1 of 1 ensemble members failed"):
+    problem.solve_ensemble(moving[None], times)
+  if "max_wall_mach" in guard:
+    states, ok = problem.solve_ensemble(np.stack([moving, resting]), times, drop_failures=True)
+    assert ok.tolist() == [False, True] and np.all(np.isfinite(states))

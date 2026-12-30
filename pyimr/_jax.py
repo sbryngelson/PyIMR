@@ -408,13 +408,15 @@ def _traced_flow(problem, times, *, throw=True):
   p = problem.parameters
   args = _rhs_args(problem, p, medium=problem.medium)
   grid = jnp.asarray(np.asarray(times, dtype=float) / p["t0"])
+  max_step = None if config.max_step_s is None else config.max_step_s / p["t0"]
 
   def solve(y0, grid):
     return diffrax.diffeqsolve(
       diffrax.ODETerm(lambda t, y, _a: jnp.asarray(_rhs(t, y, *args, xp=jnp))), _solver_for(config, diffrax)[0],
       t0=grid[0], t1=grid[-1], dt0=None, y0=y0,
-      stepsize_controller=_stall_controller()(rtol=config.rtol, atol=config.atol),
+      stepsize_controller=_stall_controller()(rtol=config.rtol, atol=config.atol, dtmax=max_step),
       saveat=diffrax.SaveAt(ts=grid), max_steps=config.max_steps, adjoint=diffrax.ForwardMode(), throw=throw,
+      event=_guard_event(config, p),
     )
 
   return jax, solve, grid
@@ -445,12 +447,20 @@ def state_tangents_jax(problem, times, state):
   """
   jax, solve, grid = _traced_flow(problem, times)
   start = np.asarray(state, dtype=float)
-  primal_of = (lambda y0, grid: solve(y0, grid).ys)
+
+  def primal_of(y0, grid):
+    solution = solve(y0, grid)
+    return solution.ys, solution.event_mask
+
+  def states_of(y0, grid): return solve(y0, grid).ys
 
   key = (_content_key(problem), int(grid.size), int(start.size), "state-tangents")
-  primal, tangent = _cached(key, lambda: (jax.jit(primal_of), jax.jit(jax.jacfwd(primal_of))))
+  primal, tangent = _cached(key, lambda: (jax.jit(primal_of), jax.jit(jax.jacfwd(states_of))))
   with _stall_named(problem.config):
-    states = np.asarray(jax.block_until_ready(primal(start, grid)), dtype=float)
+    states, fired = jax.block_until_ready(primal(start, grid))
+    # an event ends a solve without an error, and leaves the times it did not reach infinite
+    if reason := _guard_reason(problem.config, fired): raise SimulationError(f"IMR integration failed: {reason}")
+    states = np.asarray(states, dtype=float)
     jacobian = np.asarray(jax.block_until_ready(tangent(start, grid)), dtype=float)
   return states, jacobian
 

@@ -85,6 +85,7 @@ class SimulationError(RuntimeError):
 # it was three lists -- the union, this, and an inline `isinstance` -- that nothing kept in
 # step, so adding a material could leave the type error and the validator disagreeing.
 _MATERIALS = get_args(MaterialModel)
+_COLLAPSE_MATERIALS = (Zener, QuadraticZener, OldroydB, Giesekus, LinearPTT)
 
 @dataclass(frozen=True, slots=True)
 class PhysicalParameters:
@@ -252,8 +253,10 @@ class SimulationConfig:
       raise TypeError("sampled_forcing must be SampledForcing")
     if self.collapse is not None and not isinstance(self.collapse, CollapseInitialization): raise TypeError("collapse must be CollapseInitialization")
     if self.collapse is not None:
-      if not isinstance(self.material, (Zener, QuadraticZener, OldroydB, Giesekus, LinearPTT)):
-        raise ValueError("collapse initialization requires a material with memory")
+      if _stress_state_count(self.material) == 0: raise ValueError("collapse initialization requires a material with memory")
+      if not isinstance(self.material, _COLLAPSE_MATERIALS):
+        raise ValueError(f"collapse initialization is not available for {type(self.material).__name__}, only for "
+                         f"{', '.join(model.__name__ for model in _COLLAPSE_MATERIALS)}")
       if self.initial.stress_state is not None: raise ValueError("collapse initialization cannot be combined with initial.stress_state")
       if self.initial.wall_velocity_m_s != 0.0: raise ValueError("collapse initialization requires zero observed wall velocity")
     _validate_config(self)

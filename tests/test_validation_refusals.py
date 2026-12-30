@@ -53,6 +53,8 @@ _CONFIG_REFUSALS = [
    lambda: _config(vapor=1, initial=pyimr.InitialState(internal_pressure_pa=1000.0))),
   ("collapse needs memory", ValueError, "collapse initialization requires a material with memory",
    lambda: _config(collapse=pyimr.CollapseInitialization())),
+  ("collapse does not cover every memory", ValueError, "not available for TwoModeQuadraticZener, only for Zener, QuadraticZener",
+   lambda: _config(material=pyimr.TwoModeQuadraticZener(2500.0, 0.1, 2e-6), collapse=pyimr.CollapseInitialization())),
   ("collapse excludes stress state", ValueError, "collapse initialization cannot be combined with initial.stress_state",
    lambda: _config(material=pyimr.OldroydB(0.1, 2e-6, 4e-7), collapse=pyimr.CollapseInitialization(),
                    initial=pyimr.InitialState(stress_state=(0.0, 0.0)))),

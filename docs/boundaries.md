@@ -8,9 +8,20 @@ Where PyIMR stops, and where it deliberately parts company with IMRv2.
   default polytropic exponent is 1.4; IMRv2 itself ships with 1.47.
 - `SimulationResult.stress_state` contains nondimensional internal variables.
   Public dimensional outputs carry units in their names or documentation.
-- Collapse shooting requires a material with memory, and cannot be combined with
-  an explicit initial stress state or a nonzero observed wall velocity. IMRv2
+- Collapse shooting covers `Zener`, `QuadraticZener`, `OldroydB`, `Giesekus` and
+  `LinearPTT`, and cannot be combined with an explicit initial stress state or a
+  nonzero observed wall velocity. The other memory laws are refused by name. IMRv2
   does permit collapse for memoryless materials, which PyIMR deliberately does not.
+- The far-field pressure is `far_field_pressure_pa` plus the forcing, and the sign of
+  `pA` follows IMRv2, which is not the same for every `wave_type`. A positive `pA`
+  raises the pressure for 0 (constant) and 2 (histotripsy pulse, width $2\pi/\omega$
+  about `DT`), and lowers it for 1 (Gaussian about `DT`) and 3 (held until `TW`, then
+  released).
+- A step in the far-field pressure moves a compressible wall by $-\Delta p/(\rho c)$ at
+  once. `wave_type=3`, and a sampled forcing that starts or ends away from zero during the
+  run, leave that velocity jump out. A short ramp in `SampledForcing` includes it.
+- The solver chooses its own steps, so a pulse that arrives while the wall is at rest can
+  fall between two of them. Set `max_step_s` below the pulse width.
 
 ## Deliberate divergences
 

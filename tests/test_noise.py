@@ -215,9 +215,9 @@ def test_predicted_spread_separates_a_conditioned_model_from_a_chaotic_one(measu
     )
     return predicted_spread(config, times)
 
-  # The strong-stiffening case is now refused outright: it expands to R/R0 = 2132 after
-  # collapse, which is the model failing rather than merely being sensitive. That is a
-  # stronger exclusion than the spread argument, and it comes first.
+  # The strong-stiffening case is now refused outright: at this tolerance it steps over the
+  # singularity of Keller-Miksis and expands to R/R0 = 2132. That is a stronger exclusion
+  # than the spread argument, and it comes first.
   assert spread(3.594) is None, "a runaway must not reach the spread estimator at all"
 
   # With the guard off, the estimator still has to separate the two, which is what this

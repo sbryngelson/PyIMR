@@ -155,9 +155,7 @@ class CubicZener:
 
   def __post_init__(self):
     positive_scalar("shear_modulus_pa", self.shear_modulus_pa)
-    positive_scalar("viscosity_pa_s", self.viscosity_pa_s)
-    positive_scalar("relaxation_time_s", self.relaxation_time_s)
-    _non_negative("retardation_time_s", self.retardation_time_s)
+    _validate_memory_parameters(self.viscosity_pa_s, self.relaxation_time_s, self.retardation_time_s, polymer_required=False)
     _non_negative("stiffening", self.stiffening)
     _non_negative("cubic", self.cubic)
 
@@ -190,9 +188,8 @@ class RelaxingMaterial:
 
   def __post_init__(self):
     if self.elastic is None: raise ValueError("RelaxingMaterial needs an elastic law")
-    positive_scalar("viscosity_pa_s", self.viscosity_pa_s)
-    positive_scalar("relaxation_time_s", self.relaxation_time_s)
-    _non_negative("retardation_time_s", self.retardation_time_s)
+    if not isinstance(self.elastic, ElasticModel): raise TypeError("elastic must be a supported elastic model")
+    _validate_memory_parameters(self.viscosity_pa_s, self.relaxation_time_s, self.retardation_time_s, polymer_required=False)
     if not isinstance(self.quadrature_points, Integral) or self.quadrature_points < 8:
       raise ValueError("quadrature_points must be an integer >= 8")
 

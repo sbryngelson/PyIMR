@@ -195,7 +195,7 @@ def test_the_time_gradient_matches_a_central_difference(index, measured):
     return imr_design.expected_information_gain(imr_design.design_inference(config, grid, _NOISE, _PARAMETERS), draws=4).expected_information_gain
 
   analytic = imr_design.information_time_gradient(imr_design.design_inference(config, times, _NOISE, _PARAMETERS), draws=4)
-  step = 2e-9
+  step = 5e-10  # the mismatch is the difference's own truncation: it falls fourfold per halving
   ahead, behind = times.copy(), times.copy()
   ahead[index] += step
   behind[index] -= step
@@ -204,6 +204,34 @@ def test_the_time_gradient_matches_a_central_difference(index, measured):
   error = abs(analytic[index] - difference) / max(abs(difference), 1e-30)
   measured(f"dEIG/dt at t[{index}]", f"{analytic[index]:.4e} vs {difference:.4e}, rel={error:.2e}")
   assert error < 1e-5
+
+
+@pytest.mark.parametrize("field", ["radius_m", "radius_ratio"])
+def test_the_jacobian_rate_is_right_when_the_maximum_radius_is_inferred(field, measured):
+  """`R/R0` depends on `R0` twice. The rate used the configured R0, not the one at this point,
+  and left out the `-V/R0^2` term, which put every column 1 to 2% off."""
+  config = pyimr.SimulationConfig(R0, REQ, pyimr.NeoHookeanKelvinVoigt(2500.0, 0.1), rtol=1e-9, atol=1e-11)
+  parameters = (pyimr.inference.InferenceParameter("R0", 0.8 * R0, 1.1 * R0), *_PARAMETERS)
+  unit, times, step = np.array([0.3, 0.4, 0.6]), np.linspace(2e-6, 3e-5, 25), 1e-10
+
+  def build(shift):
+    grid = np.concatenate([[0.0], times + shift])
+    observation = pyimr.inference.FieldObservation(field, grid, np.zeros(grid.size), 1.0)
+    return imr_design.DesignInference(config, observation, parameters)
+
+  rate = build(0.0).jacobian_time_derivative(unit)[1:]
+  difference = ((build(step).jacobian(unit) - build(-step).jacobian(unit)) / (2.0 * step))[1:]
+  error = np.max(np.abs(rate - difference), axis=0) / np.max(np.abs(difference), axis=0)
+  measured(f"dJ/dt with R0 free, {field}", np.array2string(error, precision=1))
+  assert np.all(error < 1e-4)
+
+
+def test_a_time_gradient_with_correlated_noise_refuses():
+  """It returned 131 against a central difference of 2.7, and 3609 against 140."""
+  config = pyimr.SimulationConfig(R0, REQ, pyimr.NeoHookeanKelvinVoigt(2500.0, 0.1))
+  linked = pyimr.inference.FieldObservation("radius_m", _TIMES, np.full(_TIMES.size, R0), _NOISE, correlation_time_s=3e-6)
+  with pytest.raises(NotImplementedError, match="correlated noise"):
+    imr_design.information_time_gradient(imr_design.DesignInference(config, linked, _PARAMETERS), draws=1)
 
 
 def test_a_field_without_a_time_derivative_refuses(measured):
@@ -265,3 +293,22 @@ def test_batching_refuses_to_pretend_it_can_count_failures():
   )
   with pytest.raises(ValueError, match="cannot honour max_failure_fraction"):
     imr_design.design_information(inference, draws=4, seed=0, batched=True, max_failure_fraction=0.5)
+
+
+def test_the_time_gradient_refuses_correlated_noise():
+  """Moving one time then changes the noise covariance too, and the formula holds it fixed."""
+  config = pyimr.SimulationConfig(R0, REQ, pyimr.NeoHookeanKelvinVoigt(2500.0, 0.1))
+  observation = pyimr.inference.FieldObservation("radius_m", _TIMES, np.full(_TIMES.size, R0), _NOISE, correlation_time_s=2e-6)
+  with pytest.raises(NotImplementedError, match="correlated"):
+    imr_design.information_time_gradient(imr_design.DesignInference(config, observation, _PARAMETERS), draws=1)
+
+
+def test_the_two_gains_agree_once_the_information_is_standardised(design):
+  """`design_information` is in the unit box and `expected_gain` wants a unit prior; usage.md joins them by this factor."""
+  from pyimr.gain import Question, expected_gain
+
+  information = imr_design.design_information(design, draws=1)[0][0]
+  every = [Question("all", tuple(range(design.size)))]
+  scored = imr_design.expected_information_gain(design, draws=1).expected_information_gain
+  assert expected_gain(imr_design.UNIFORM_VARIANCE * information, every).total == pytest.approx(scored, rel=1e-10)
+  assert expected_gain(information, every).total > scored + 1.0

@@ -18,6 +18,8 @@ from pyimr.selection import (
   STANDARD_MODELS,
   CandidateModel,
   compare,
+  evaluate_at,
+  fit_candidate,
   log_evidence,
   parameter_grid,
   redundancy_over_grid,
@@ -52,10 +54,32 @@ def test_every_contained_model_is_a_genuine_restriction():
       assert set(_REGISTRY[child_name].axes) < set(candidate.axes), f"{child_name} is not a restriction of {name}"
 
 
-def test_every_model_builds_from_exactly_its_own_axes():
-  for candidate in _REGISTRY.values():
-    theta = {a: float(np.sqrt(PARAMETER_BOUNDS[a][0] * PARAMETER_BOUNDS[a][1])) for a in candidate.axes}
-    assert candidate.build(theta) is not None
+def _solve_inputs(candidate, theta):
+  """Everything a solve reads off a candidate: the groups, any law they cannot carry, and the configuration."""
+  from pyimr._materials import law_values
+  from pyimr._prepare import params
+
+  material, config = evaluate_at(candidate, lambda *built: built, theta)
+  laws = tuple(law for law in (getattr(material, "elastic", None), getattr(material, "viscous", None)) if law_values(law) is None)
+  return params(277e-6, 277e-6 / 7.09, material), laws, config
+
+
+@pytest.mark.parametrize("name", _REGISTRY)
+def test_every_model_builds_from_exactly_its_own_axes(name):
+  """Its axes suffice, each one is required, and each one moves what the solver is given.
+
+  A builder that ignored an axis would still build, and the fit would charge the model for a
+  parameter that does nothing. Extra keys are not refused: `evaluate_at` hands `build` the
+  configuration axes too.
+  """
+  candidate = _REGISTRY[name]
+  theta = {a: float(np.sqrt(PARAMETER_BOUNDS[a][0] * PARAMETER_BOUNDS[a][1])) for a in candidate.axes}
+  base = _solve_inputs(candidate, theta)
+  assert _solve_inputs(candidate, dict(theta)) == base, "the comparison must see only the axes"
+  for axis in candidate.axes:
+    assert _solve_inputs(candidate, {**theta, axis: 1.1 * theta[axis]}) != base, f"{name} ignores its axis {axis!r}"
+    with pytest.raises(KeyError, match=axis):
+      evaluate_at(candidate, lambda *built: built, {a: v for a, v in theta.items() if a != axis})
 
 
 def test_every_axis_of_every_model_has_bounds():
@@ -393,3 +417,16 @@ def test_the_evidence_reports_an_unsolvable_point_as_one_kind_of_failure():
   for solver in (raises, lambda _m: None):
     with pytest.raises(ValueError, match="does not solve"):
       candidate_log_evidence(candidate, solver, observed, 1.0, unit)
+
+
+def test_a_correlation_time_without_sample_times_is_refused():
+  """Sample numbers stood in for the times, so a tau in microseconds against a spacing of one
+  second gave exactly the independent answer, with nothing to say it had been ignored."""
+  candidate = CandidateModel("line", lambda t: t, ("mu", "g"))  # pyright: ignore[reportArgumentType]
+  ramp = np.linspace(0.0, 1.0, 30)
+  def solve(material, _config): return np.log(material["mu"]) * ramp + np.log(material["g"]), None
+  observed = np.log(1e-2) * ramp + np.log(3e3)
+  for call in (lambda **k: fit_candidate(candidate, solve, observed, 0.1, starts=1, **k),
+               lambda **k: candidate_log_evidence(candidate, solve, observed, 0.1, [0.5, 0.5], **k)):
+    with pytest.raises(ValueError, match="needs the sample times"): call(correlation_time_s=2e-6)
+    call(correlation_time_s=2e-6, times=1e-6 * np.arange(30))

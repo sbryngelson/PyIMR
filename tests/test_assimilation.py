@@ -274,3 +274,25 @@ def test_ienks_converges_onto_the_variational_solution(measured):
   assert gaps == sorted(gaps, reverse=True), f"each iteration must close on the variational solution; got {gaps}"
   assert gaps[-1] < 1e-6, f"12 iterations should essentially reach it; got {gaps[-1]:.2e}"
   assert one_shot > 100 * gaps[-1], "the one-shot smoother must be visibly short of the minimum, or this proves nothing"
+
+
+class _Line:
+  """A linear flow `y(t) = (1 + t) y0`, or one that never integrates."""
+
+  def __init__(self, fails=False): self.fails = fails
+
+  def state_tangents(self, times, state):
+    if self.fails: raise RuntimeError("the solve cannot advance")
+    jacobian = (1.0 + np.asarray(times))[:, None, None] * np.eye(2)
+    return jacobian @ state, jacobian
+
+
+@pytest.mark.parametrize("problem, operator, error", [
+  (_Line(), np.eye(3), ValueError), (_Line(), np.eye(2)[:1], ValueError), (_Line(fails=True), np.eye(2), RuntimeError),
+])
+def test_four_dvar_does_not_report_a_failed_start_as_converged(problem, operator, error):
+  """An infinite cost with a zero gradient satisfies L-BFGS-B at once: the background came back with `success=True`."""
+  from pyimr.assimilation import four_dvar
+
+  with pytest.raises(error):
+    four_dvar(problem, np.arange(3.0), np.ones((3, 2)), operator, 0.1, np.zeros(2), np.eye(2))

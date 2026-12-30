@@ -60,6 +60,12 @@ def test_a_huge_gap_does_not_overflow():
   assert screen.weights[0] == pytest.approx(1.0)
 
 
+def test_paying_for_one_floored_model_does_not_push_another_under():
+  """Lifting 0.05 to 0.30 took its room from 0.31 too, which came back at 0.228."""
+  weights = screen_models(np.log([0.64, 0.31, 0.05]), floor=0.3).weights
+  assert weights == pytest.approx([0.4, 0.3, 0.3])
+
+
 def test_the_floor_keeps_a_live_model_from_vanishing():
   """The floor must survive normalisation, which is where the first attempt lost it."""
   screen = screen_models([0.0, -4.9], decisive=5.0, floor=1e-2)
@@ -151,3 +157,20 @@ def test_impossible_augmentations_are_refused(bad, message):
   call.update(bad)
   with pytest.raises(ValueError, match=message):
     augmented_information(call.pop("jacobian"), call.pop("differences"), **call)
+
+
+@pytest.mark.parametrize("extra", [np.zeros(SAMPLES), JACOBIAN[:, 0]])
+def test_a_parameter_with_no_effect_absorbs_nothing(extra):
+  """QR completes a rank-deficient basis with an arbitrary column, which then absorbed part of the difference."""
+  spike = np.eye(SAMPLES)[2]
+  _, alone = separability(JACOBIAN, spike)
+  _, padded = separability(np.column_stack([JACOBIAN, extra]), spike)
+  assert padded[0] == pytest.approx(alone[0], abs=1e-12)
+
+
+def test_whether_a_difference_is_identified_ignores_units_of_the_difference():
+  """The rank test ran on the raw Gram, so a small but independent difference read as unidentified."""
+  strong = 1e5 * JACOBIAN
+  full, _ = separability(strong, OUTSIDE)
+  small, _ = separability(strong, 1e-4 * OUTSIDE)
+  assert small[0] == pytest.approx(1e8 * full[0], rel=1e-6)

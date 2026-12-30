@@ -23,6 +23,11 @@ configurations also return gas and liquid temperature fields and, when enabled,
 vapor mass fraction. Materials with memory expose their internal stress state.
 Inactive fields are `None`.
 
+The bubble starts at `R0` at t = 0. `t` only says when to report it, so a record
+whose first frames are missing keeps its own times and need not include zero.
+`solve_from`, `solve_ensemble` and `state_tangents` take a state instead, and
+that state holds at the first time given.
+
 Unsupported option values and inconsistent thermal/mass-transfer combinations
 fail during configuration. Integration failures and material-domain violations
 raise `SimulationError`.
@@ -143,9 +148,11 @@ a point of your choosing, which is what makes a grid sweep affordable. Three
 guards refuse a trajectory the model has left rather than returning it:
 `max_radius_ratio` (default 50) raises when the bubble runs away,
 `min_radius_ratio` (off by default) when it collapses past where the material
-is trustworthy, and `max_wall_mach` (off by default) when a rebound approaches
-the sonic line. The last two are different guards for a reason;
-[boundaries.md](boundaries.md) has the measurement. When a solve fails and the
+is trustworthy, and `max_wall_mach` (off by default) when a rebound passes a
+Mach number you choose. The last two are different guards for a reason;
+[boundaries.md](boundaries.md) has the measurement. The singularity of the
+first-order compressible forms needs no guard: a solve that reaches it raises
+and says so. When a solve fails and the
 message does not say why, `pyimr.diagnose` does (below).
 
 `Nt` and tolerance requirements depend on record length, material stiffness and
@@ -182,15 +189,21 @@ favours the flexible ones. `pyimr.selection` scores them by evidence instead:
 ```python
 from pyimr.selection import STANDARD_MODELS, compare, log_evidence, redundancy_over_grid, solve_grid
 
+models = {name: STANDARD_MODELS[name] for name in ("newtonian", "NH", "NHKV", "qNH", "linmax", "qKV", "SLS")}
 evidences = {}
-for candidate in STANDARD_MODELS.values():
+for candidate in models.values():
     points, normalized, radii, stresses = solve_grid(candidate, solve, count=12)
-    redundancies = redundancy_over_grid(candidate, STANDARD_MODELS, points, stresses, solve)
+    redundancies = redundancy_over_grid(candidate, models, points, stresses, solve)
     evidences[candidate.name], _ = log_evidence(
         radii, normalized, redundancies, observed, deviations, dimension=candidate.dimension
     )
 posterior = compare(evidences)
 ```
+
+`solve_grid` needs every point to integrate. These seven do in `examples/model_selection.py`, but
+not everywhere: the stiffest `SLS` points can run out of steps under Keller-Miksis. Others fail in
+their default box on any real collapse, as Gent does by locking up. Then take the bounds from
+`bounds_for_invariant` and drop the points that fail, as `examples/measured_selection.py` does.
 
 `pyimr.noise` supplies the strain-rate weighting and the marginalized noise
 scale; `pyimr.prior` the redundancy and Occam penalties. Use ONE grid `count`
@@ -251,14 +264,41 @@ attribute paths, and a candidate's axes need not be material fields at all --- `
 a ratio of two of them. It returns the distinct modes it found, not only the winner, because
 the expansion is about one mode and the evidence is over all of them; sum with `logsumexp`
 over `fit.modes`. Check `fit.failure_fraction` --- near one, the search spent its budget
-somewhere the material will not integrate and the result is not a fit --- and note that the
-differenced Jacobian costs `p + 1` solves an iteration, so an under-converged search reports
-a `chi_squared` worse than the truth's rather than announcing itself.
+somewhere the material will not integrate and the result is not a fit --- and note that an
+under-converged search reports a `chi_squared` worse than the truth's rather than announcing
+itself. `max_evaluations` limits the trial points of each start and leaves the Jacobian out, so
+a start can cost `(p + 1) * max_evaluations` solves; `fit.evaluations` counts them all.
 
-It costs `1 + 2*dimension` solves. The Jacobian is differenced in the *unit*
-coordinates the prior is uniform on, which is both where the Occam factor has to
-be measured and what lets it handle candidates whose axes are not material fields
--- `qSLS2` has `tau_ratio`, a ratio of two of them, and `oldroydb` likewise.
+The `p` solves that difference each Jacobian are independent. Build `solve` as a `ForwardModel`
+and `fit_candidate` takes them in one batch:
+
+```python
+from pyimr.selection import ForwardModel
+
+def configure(material, config):
+    # `config` holds the candidate's configuration axes, such as `req_scale`
+    return pyimr.SimulationConfig(R0, Req * config.get("req_scale", 1.0), material,
+                                  dynamics="keller-miksis", max_steps=50_000)
+
+solve = ForwardModel(times, configure)
+fit = fit_candidate(candidate, solve, observed, deviation)
+```
+
+It is an ordinary `solve` everywhere else, returning `(radius, stress)`, or `None` where the
+material will not integrate. A plain function still works and is called once per solve. Whole fits
+ran about 1.5 times as fast on the mechanical path. Bubble thermal, distributed stress
+(`giesekus`, `ptt`) and `ogden` gain nothing: `simulate_batch`, which does the work, solves those
+one at a time.
+
+Where the search converges, the batched fit agrees with the unbatched one to about eight digits in
+`chi_squared`. Some searches do not repeat that closely with or without batching, `qSLS2`,
+`qSLSthin` and `carreau` among them: a change in the last digit of a parameter can end them in
+another basin. Use more starts there, and compare `fit.modes` rather than one endpoint.
+
+`candidate_log_evidence` costs `1 + 2*dimension` solves. Its Jacobian is differenced in the
+*unit* coordinates the prior is uniform on, which is both where the Occam factor has to be
+measured and what lets it handle candidates whose axes are not material fields --- `qSLS2` has
+`tau_ratio`, a ratio of two of them, and `oldroydb` likewise.
 
 ### The forward operator is a model choice too
 
@@ -395,12 +435,19 @@ certifies it, and it is finite when `M` is singular, so a design that cannot
 determine every parameter scores low rather than `-inf`.
 
 ```python
+from pyimr.design import UNIFORM_VARIANCE
 from pyimr.gain import Question, expected_gain, gain_criterion
 
+standardised = UNIFORM_VARIANCE * np.array(matrices)         # unit-box parameters -> unit prior variance
 questions = [Question("modulus", (0,)), Question("viscosity", (1,), weight=0.5)]
-expected_gain(matrices[0], questions).per_question           # nats, unweighted
-measure = optimal_measure(np.array(matrices), criterion=gain_criterion(questions))
+expected_gain(standardised[0], questions).per_question       # nats, unweighted
+measure = optimal_measure(standardised, criterion=gain_criterion(questions))
 ```
+
+The scaling matters. `design_information` works in the unit box, where a uniform
+prior has variance 1/12. Without it every question about one parameter reads up
+to `(1/2) log 12 = 1.24` nats too high. `optimal_measure` on `log det` alone does
+not need it, since the scale only adds a constant.
 
 Nats say how much a batch teaches, not whether it settles anything.
 `runs_to_settle` inverts the Gaussian-linear Bayes factor distribution to say
@@ -496,7 +543,7 @@ the ladder that distinguishes them:
 from pyimr.diagnose import diagnose
 
 report = diagnose(config, times)
-report.outcome    # ok, runaway, ill-conditioned, domain, budget, unresolved
+report.outcome    # ok, singular, runaway, ill-conditioned, domain, budget, unresolved
 report.summary
 ```
 
@@ -505,9 +552,16 @@ sweep. A solve that succeeds is checked too. `ill-conditioned` means a `1e-9`
 change in `R0` is amplified until the trajectory has shed digits, and the
 result is one draw from a sensitive system rather than an answer. `budget`
 means a larger `max_steps` finishes. `domain` means the material refused a state
-the collapse reached. `runaway` means no tolerance or solver will help.
+the collapse reached. `singular` means the rebounding wall reached the speed at
+which the bubble equation itself breaks down
+([boundaries.md](boundaries.md)). `runaway` means the bubble grew past
+`max_radius_ratio`. No tolerance or solver helps with either.
 `unresolved` means a loose tolerance completes and the requested one does not,
 which is worth a look by hand.
+
+`solve_with_sensitivities`, `solve_sweep` and `state_tangents` also stop once a solve cannot
+advance and raise a `SimulationError`, but without the cause; run `simulate` on that point for
+it. One such point fails a whole sweep. `solve_ensemble` marks the member failed.
 
 ## Caching solves
 

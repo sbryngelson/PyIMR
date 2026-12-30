@@ -82,3 +82,45 @@ def test_a_single_point_is_still_a_batch():
 def test_a_malformed_sweep_is_refused(paths, values, message):
   with pytest.raises(ValueError, match=message):
     _problem().solve_sweep(_TIMES, paths, values)
+
+
+@pytest.mark.parametrize("thermal", [{}, {"bubtherm": 1, "Nt": 7}], ids=["polytropic", "bubtherm"])
+def test_a_configured_internal_pressure_reaches_the_sweep_and_the_sensitivities(thermal):
+  """The traced path rebuilt the gas pressure from `Req` and dropped `initial.internal_pressure_pa`."""
+  def problem(pressure):
+    return _problem(initial=pyimr.InitialState(internal_pressure_pa=pressure), **thermal)
+
+  path, base, step = "initial.internal_pressure_pa", 2e4, 20.0
+  sweep = problem(base).solve_sweep(_TIMES, [path], [[base], [1.5 * base]])
+  for row, pressure in enumerate((base, 1.5 * base)):
+    alone = problem(pressure).solve(_TIMES)
+    np.testing.assert_allclose(sweep.radius_ratio[row], alone.radius_ratio, atol=1e-9)
+    np.testing.assert_allclose(sweep.internal_pressure_pa[row], alone.internal_pressure_pa, rtol=1e-7)
+
+  tangent = problem(base).solve_with_sensitivities(_TIMES, [path]).radius_ratio[:, 0]
+  difference = (problem(base + step).solve(_TIMES).radius_ratio - problem(base - step).solve(_TIMES).radius_ratio) / (2 * step)
+  assert np.abs(tangent - difference).max() < 1e-4 * np.abs(difference).max()
+
+
+def test_a_path_the_material_does_not_have_is_refused():
+  """Every law's fields share one table, so a sweep of `mobility` on a neo-Hookean solid returned identical rows."""
+  with pytest.raises(ValueError, match="unknown sweep parameter path: 'material.mobility'"):
+    _problem().solve_sweep(_TIMES, ["material.mobility"], [[0.1], [0.4]])
+
+
+@pytest.mark.parametrize(
+  "material",
+  [
+    pyimr.InstantaneousMaterial(pyimr.Yeoh(1000.0, 50.0, 1.0), pyimr.CarreauYasuda(0.1, 0.01, 1e-5, 2.0, 0.5)),
+    pyimr.NoStress(),
+  ],
+  ids=["instantaneous", "no stress"],
+)
+def test_the_traced_stress_is_formed_one_time_at_a_time(material):
+  """A quadrature law met the whole trace at once: a TypeError, or a wrong stress when there were as many times as nodes."""
+  times = np.linspace(0.0, 20e-6, 32)  # as many as `quadrature_points`
+  problem = pyimr.prepare(pyimr.SimulationConfig(R0, REQ, material, rtol=1e-10, atol=1e-12))
+  expected = problem.solve(times).stress_integral_pa
+  sweep = problem.solve_sweep(times, ["R0"], [[R0]])
+  np.testing.assert_allclose(sweep.stress_integral_pa[0], expected, rtol=1e-7, atol=1e-6)
+  assert problem.solve_with_sensitivities(times[:20], ["R0"]).stress_integral_pa.shape == (20, 1)

@@ -1,8 +1,8 @@
 """Failure classification: does it name the mechanism, or just restate the symptom?
 
 Every case here is one that actually cost time. `maximum number of solver steps` is the
-message for all four, and they want opposite responses -- raise the budget, lower the
-stiffening, accept the answer, or stop trusting it.
+message several of these used to give, and they want opposite responses -- raise the budget,
+lower the stiffening, accept the answer, or stop trusting it.
 """
 
 import numpy as np
@@ -49,27 +49,34 @@ def test_a_material_refusing_its_state_is_named_as_such(measured):
 
 
 def test_a_runaway_is_named_as_the_model_failing_not_as_a_hard_integration(measured):
-  """This case was read as ill-conditioning for a long time, and it is not.
-
-  After its collapse the trajectory expands to R/R0 = 2132 -- identically at rtol 1e-3,
-  1e-4 and 1e-5, so a converged property of the equations rather than a tolerance artifact.
-  The integrator was faithfully chasing a runaway. Calling that `ill-conditioned` sends the
-  reader to look for a better solver, which cannot exist; the honest answer is that the
-  model is not physical at these parameters.
+  """Rayleigh-Plesset rebounds to R/R0 = 16.06 here at rtol 1e-6 and 1e-8, so it is the
+  equations growing past the bound rather than a tolerance artifact.
   """
-  found = diagnose(_config(pyimr.QuadraticZener(4640.0, 1e-4, 2.78e-7, 0.0, 3.59)), _TIMES)
+  material = pyimr.QuadraticZener(4640.0, 1e-4, 2.78e-7, 0.0, 3.59)
+  found = diagnose(_config(material, dynamics="rayleigh-plesset", max_radius_ratio=10.0), _TIMES)
   measured("runaway qSLS", f"{found.outcome}: {found.summary[:44]}")
   assert found.outcome == "runaway", found.summary
   assert "not physical" in found.summary
 
 
-def test_a_sensitive_trajectory_is_not_reported_as_needing_more_steps():
-  """The distinct case the runaway one used to be confused with: a trajectory that
-  integrates but has shed the precision demanded of it, so a bigger budget cannot help.
+@pytest.mark.parametrize("rtol", [1e-4, 1e-6])
+def test_a_runaway_that_began_by_crossing_the_singularity_is_named_as_singular(rtol):
+  """Keller-Miksis reaches R/R0 = 2132 on the same material only by stepping over the zero of
+  its wall inertia, which a tight tolerance stops at. Gilmore never leaves R/R0 = 1.
   """
-  found = diagnose(_config(pyimr.QuadraticZener(4640.0, 1e-4, 2.78e-7, 0.0, 3.59), max_radius_ratio=None), _TIMES)
-  assert found.outcome in {"ill-conditioned", "unresolved"}, found.summary
-  assert "more steps will not help" in found.summary.lower() or "not converged" in found.summary.lower()
+  material = pyimr.QuadraticZener(4640.0, 1e-4, 2.78e-7, 0.0, 3.59)
+  found = diagnose(_config(material, rtol=rtol, atol=rtol / 100), _TIMES)
+  assert found.outcome == "singular", found.summary
+  gilmore = pyimr.simulate(_TIMES, _config(material, dynamics="gilmore", liquid_eos="tait"))
+  assert np.asarray(gilmore.radius_ratio).max() <= 1.0 + 1e-9
+
+
+def test_a_sensitive_trajectory_is_not_reported_as_needing_more_steps():
+  """It integrates but has shed the precision demanded of it, so a bigger budget cannot help."""
+  material = pyimr.QuadraticZener(4640.0, 1e-4, 2.78e-7, 0.0, 3.59)
+  found = diagnose(_config(material, dynamics="rayleigh-plesset", rtol=1e-4, atol=1e-6), _TIMES)
+  assert found.outcome == "ill-conditioned", found.summary
+  assert "shed" in found.summary and "one draw rather than the answer" in found.summary
 
 
 def test_the_outcome_reads_as_a_sentence():

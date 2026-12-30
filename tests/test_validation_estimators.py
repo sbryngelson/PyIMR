@@ -208,6 +208,20 @@ def test_the_dropped_term_detects_misspecification(measured):
   assert ratio > 0.05
 
 
+def test_the_curvature_ratio_is_continuous_at_a_bound(measured):
+  """A clipped step moves half as far, and was divided by the whole width: at a corner of the
+  box, where a fit often ends, the ratio came out half of what it is just inside."""
+  times = np.linspace(0.0, 4e-5, 40)
+  config = pyimr.SimulationConfig(R0, REQ, NHKV, rtol=1e-9, atol=1e-11)
+  observed = 1.02 * np.asarray(pyimr.simulate(times, config).radius_m)
+  parameters = (InferenceParameter("material.shear_modulus_pa", 500.0, 5000.0, "log"), InferenceParameter("material.viscosity_pa_s", 0.05, 0.2))
+  inference = prepare_inference(config, RadiusObservation(times, observed, 2e-6), parameters)
+  for corner, inside in (([0.0, 0.0], [1e-4, 1e-4]), ([1.0, 1.0], [1.0 - 1e-4, 1.0 - 1e-4])):
+    on, near = inference.curvature_ratio(np.array(corner)), inference.curvature_ratio(np.array(inside))
+    measured(f"curvature ratio at {corner}", f"{on:.4f}, just inside {near:.4f}")
+    assert on == pytest.approx(near, rel=0.01)
+
+
 _TAU = 3e-6
 
 
@@ -242,7 +256,7 @@ def test_the_correlated_gradient_is_still_the_derivative(correlated, measured):
   unit = np.array([0.42, 0.37])
   evaluation, jacobian = linked.evaluate_with_jacobian(unit)
   analytic = -np.asarray(evaluation.residual) @ jacobian
-  step, difference = 1e-5, np.zeros(2)
+  step, difference = 5e-6, np.zeros(2)
   for index in range(2):
     offset = np.zeros(2)
     offset[index] = step
@@ -367,3 +381,26 @@ def test_the_parallel_batch_matches_the_serial_one(prepared_inference):
     abs(a.log_likelihood - b.log_likelihood) / abs(a.log_likelihood) for a, b in zip(serial, parallel, strict=True)
   )
   assert worst < 1e-11, f"parallel batch disagrees with the serial one by {worst:.3e} relative"
+
+
+def test_collapse_features_sees_an_extremum_whose_samples_tie(measured):
+  """A camera reads whole pixels, so the frames at a turning point often agree exactly. Such extrema were skipped."""
+  times = np.linspace(0.0, 120e-6, 121)
+  config = pyimr.SimulationConfig(R0=225e-6, Req=37.5e-6, material=NHKV, dynamics="keller-miksis")
+  radius = pyimr.simulate(times, config).radius_m
+  pixel = 2e-6
+  collapses, peaks, _ = data.collapse_features(times, radius)
+  seen, heights, _ = data.collapse_features(times, np.round(radius / pixel) * pixel)
+  measured("collapse features on 2 um pixels", f"{len(heights)} peaks, first {heights[0] * 1e6:.1f} against {peaks[0] * 1e6:.1f} um")
+  assert abs(heights[0] - peaks[0]) < pixel and np.all(np.abs(seen[:2] - collapses[:2]) < 1e-6)
+
+  tied = np.array([4.0, 1.0, 0.0, 0.0, 1.0, 4.0]) + 50.0
+  np.testing.assert_allclose(data.collapse_features(np.arange(6.0), tied)[0], [2.5])
+
+
+def test_collapse_features_refines_on_uneven_samples():
+  """Three points fix a parabola at any spacing; the vertex formula had assumed equal ones."""
+  times = np.array([0.0, 1.0, 2.0, 2.5, 4.0, 5.0])
+  np.testing.assert_allclose(data.collapse_features(times, 50.0 + (times - 2.2) ** 2)[0], [2.2], rtol=1e-12)
+  _, peaks, at = data.collapse_features(times, 50.0 - (times - 2.2) ** 2)
+  np.testing.assert_allclose([at[0], peaks[0]], [2.2, 50.0], rtol=1e-12)

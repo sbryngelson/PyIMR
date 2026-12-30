@@ -19,7 +19,7 @@ from ._materials import (
   Zener,
   _stress_state_count,
 )
-from ._thermal import _GAM_TAIT, _HUGONIOT_S, _NSTATE_TAIT
+from ._thermal import _GAM_TAIT, _HUGONIOT_S, _NSTATE_TAIT, pvsat
 
 __all__ = [
   "C8",
@@ -70,6 +70,10 @@ _MWG = 28.966e-3  # molar mass, non-condensible gas / air (kg/mol)
 _D0 = 24.2e-6  # binary (vapor-in-gas) diffusion coefficient (m^2/s)
 _LHEAT = 2264.76e3  # latent heat of vaporization (J/kg)
 
+# Phrases of a failure message that `diagnose` and the solver retry branch on.
+SINGULAR = "equation is singular"
+CANNOT_ADVANCE = "cannot advance"
+
 class SimulationError(RuntimeError):
   """Raised when the numerical integrator cannot complete a simulation."""
 
@@ -81,6 +85,7 @@ class SimulationError(RuntimeError):
 # it was three lists -- the union, this, and an inline `isinstance` -- that nothing kept in
 # step, so adding a material could leave the type error and the validator disagreeing.
 _MATERIALS = get_args(MaterialModel)
+_COLLAPSE_MATERIALS = (Zener, QuadraticZener, OldroydB, Giesekus, LinearPTT)
 
 @dataclass(frozen=True, slots=True)
 class PhysicalParameters:
@@ -97,7 +102,7 @@ class PhysicalParameters:
   # Noble-Abel stiffened gas, for liquid water (Le Metayer & Saurel 2016). The covolume is
   # what Tait lacks: molecules of finite size, so the liquid cannot be compressed past
   # `v -> b`. At `b = 0` NASG IS Tait with `gamma <-> n` and `p_inf <-> B`, which is the
-  # reduction `tests/test_nasg.py` pins to round-off.
+  # reduction `tests/test_radial_family.py` pins to round-off.
   nasg_exponent: float = 1.19
   nasg_pressure_pa: float = 7.028e8
   nasg_covolume_m3_kg: float = 6.61e-4
@@ -216,17 +221,14 @@ class SimulationConfig:
   max_radius_ratio: float | None = 50.0
   # The collapse mirror of `max_radius_ratio`, and off by default because where a model stops
   # being trustworthy is the caller's judgement, not this package's. What it buys is measured:
-  # a stiffening law driven deep enough spends its whole step budget on rejected steps -- 144
-  # accepted against 399,856 rejected -- and reports "maximum number of solver steps", which
-  # reads as "integrate harder" when the truth is that the model has left its domain (#245).
+  # a stiffening law driven deep enough leaves its domain long before the solve fails (#245).
   # Below `R/R0 = 0.01` a cubic Yeoh with `c3 = 10` asks for 2e15 Pa from a 3 kPa gel.
   min_radius_ratio: float | None = None
-  # The sonic line, and the reason it is a separate knob rather than a tighter floor: the
-  # first-order-in-Mach forms divide by `(1 - (lam+1) Rd/c) R + ...`, which vanishes as the
-  # REBOUNDING wall reaches `c/(lam+1)`. Measured on the #245 band, every failure ends at
-  # `Rd = Cstar` to six digits with the step size at machine epsilon, and no radius floor
-  # separates those failures from the successes -- one stalls at `R/R0 = 0.010447` while
-  # another survives `0.010186`. Peak Mach does separate them, 0.312 against 0.99999.
+  # A judgement about how fast a wall is too fast, which is why it is off. It is not needed to
+  # catch the singularity of the first-order forms, where `(1 - (lam+1) Rd/c) R + ...` vanishes
+  # as the REBOUNDING wall reaches `c/(lam+1)`: that is always reported (#270). It is a separate
+  # knob from the floor because no radius separates the #245 failures from the successes -- one
+  # stops at `R/R0 = 0.010447` while another survives `0.010186` -- and peak Mach does.
   #
   # Signed, not `|Rd|`: the singularity is one-sided. A healthy collapse here reaches Mach
   # -3.2 inward with the denominator only growing, so guarding the magnitude would refuse
@@ -251,8 +253,10 @@ class SimulationConfig:
       raise TypeError("sampled_forcing must be SampledForcing")
     if self.collapse is not None and not isinstance(self.collapse, CollapseInitialization): raise TypeError("collapse must be CollapseInitialization")
     if self.collapse is not None:
-      if not isinstance(self.material, (Zener, QuadraticZener, OldroydB, Giesekus, LinearPTT)):
-        raise ValueError("collapse initialization requires a material with memory")
+      if _stress_state_count(self.material) == 0: raise ValueError("collapse initialization requires a material with memory")
+      if not isinstance(self.material, _COLLAPSE_MATERIALS):
+        raise ValueError(f"collapse initialization is not available for {type(self.material).__name__}, only for "
+                         f"{', '.join(model.__name__ for model in _COLLAPSE_MATERIALS)}")
       if self.initial.stress_state is not None: raise ValueError("collapse initialization cannot be combined with initial.stress_state")
       if self.initial.wall_velocity_m_s != 0.0: raise ValueError("collapse initialization requires zero observed wall velocity")
     _validate_config(self)
@@ -528,6 +532,19 @@ def _validate_config(config) -> None:
   # so a wall Mach above one is meaningful there rather than a typo
   if c.max_wall_mach is not None and not (np.isfinite(c.max_wall_mach) and c.max_wall_mach > 0.0):
     raise ValueError("max_wall_mach must be finite and positive, or None to disable")
+  # a pulse of no width is dropped in silence, and one of no frequency is a constant pressure
+  if c.pA != 0.0 and c.sampled_forcing is None:
+    if c.wave_type in (1, 3) and c.TW <= 0.0: raise ValueError(f"wave_type={c.wave_type} needs a positive width TW")
+    if c.wave_type == 2 and c.omega <= 0.0: raise ValueError("wave_type=2 needs a positive angular frequency omega")
+  # what is left of the bubble pressure after the vapour is the gas, which cannot be negative
+  if c.vapor:
+    vapor_pressure = float(pvsat(c.T8))
+    if vapor_pressure >= c.physics.far_field_pressure_pa + 2.0 * c.physics.surface_tension_n_m / c.Req:
+      raise ValueError(f"no gas is left at equilibrium: the vapour pressure at T8={c.T8:g} K is {vapor_pressure:.4g} Pa, "
+                       "at or above the pressure in a bubble of radius Req")
+    given = c.initial.internal_pressure_pa
+    if given is not None and given < vapor_pressure:
+      raise ValueError(f"initial.internal_pressure_pa={given:g} is below the vapour pressure at T8={c.T8:g} K, {vapor_pressure:.4g} Pa")
   if c.medtherm and not c.bubtherm: raise ValueError("medtherm=1 requires bubtherm=1")
   if c.masstrans and not c.bubtherm: raise ValueError("masstrans=1 requires bubtherm=1")
   if c.masstrans and not c.vapor: raise ValueError("masstrans=1 requires vapor=1")

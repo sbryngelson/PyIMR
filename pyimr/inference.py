@@ -329,17 +329,29 @@ class PreparedInference:
     return self._evaluation(unit, residual, stats), jacobian
 
   def jacobian_with_time_derivative(self, unit_parameters):
-    """`(J, dJ/dt)` from one solve. `dJ/dt` is what a design needs -- what a design needs to move its own"""
+    """`(J, dJ/dt)` from one solve. `dJ/dt` is what a design needs to move its own times.
+
+    Independent noise only. With correlated noise the whitening itself depends on the times, and
+    moving one sample changes every later row, so one derivative per row cannot describe it.
+    """
     unit = self._validate_unit_parameters(unit_parameters)
     missing = sorted({item.field for item in self._observations} - set(_TIME_DERIVATIVE_OF))
     if missing: raise NotImplementedError(f"no time derivative available for {missing}; only {sorted(_TIME_DERIVATIVE_OF)} are supported")
-    _values, tangents = self._traced_fields(np.atleast_2d(unit))
+    if any(item.correlation_time_s is not None for item in self._observations):
+      raise NotImplementedError("no time derivative available with correlated noise: the whitening depends on the times too")
+    values, tangents = self._traced_fields(np.atleast_2d(unit))
     chain = np.array([parameter.derivative(value) for parameter, value in zip(self.parameters, unit, strict=True)])
     fields = {name: array[0] for name, array in tangents.items()}
+    paths = [parameter.path for parameter in self.parameters]
+    reference = self.physical_parameters(unit)[paths.index("R0")] if "R0" in paths else self.config.R0
     parts = []
     for item, index, factor in zip(self._observations, self._index, self._whiteners, strict=True):
       tangent = fields[_TIME_DERIVATIVE_OF[item.field]][index]
-      if item.field == "radius_ratio": tangent = tangent / self.config.R0
+      if item.field == "radius_ratio":
+        tangent = tangent / reference
+        # d(V / R0)/dR0 has a second term, because R0 is also the length R is divided by
+        if "R0" in paths:
+          tangent[:, paths.index("R0")] -= values["wall_velocity_m_s"][0][index] / reference**2
       parts.append(_whiten(tangent, item, factor) * chain)
     return self._stacked("tangent", fields, chain), np.concatenate(parts, axis=0)
 
@@ -354,11 +366,11 @@ class PreparedInference:
     jacobian = np.asarray(self.jacobian(unit))
     dropped = np.zeros((self.size, self.size))
     for index in range(self.size):
-      offset = np.zeros(self.size)
-      offset[index] = step
-      ahead = np.asarray(self.jacobian(np.clip(unit + offset, 0.0, 1.0)))
-      behind = np.asarray(self.jacobian(np.clip(unit - offset, 0.0, 1.0)))
-      dropped[index] = residual @ ((ahead - behind) / (2.0 * step))
+      # one-sided at a bound, so divide by the distance actually moved
+      high, low = unit.copy(), unit.copy()
+      high[index], low[index] = min(unit[index] + step, 1.0), max(unit[index] - step, 0.0)
+      ahead, behind = np.asarray(self.jacobian(high)), np.asarray(self.jacobian(low))
+      dropped[index] = residual @ ((ahead - behind) / (high[index] - low[index]))
     dropped = 0.5 * (dropped + dropped.T)
     return float(np.linalg.norm(dropped) / np.linalg.norm(jacobian.T @ jacobian))
 

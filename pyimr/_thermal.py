@@ -6,8 +6,8 @@ import numpy as np
 from scipy.optimize import brentq
 
 from ._arrays import at_set
-from ._materials import InstantaneousMaterial, NoStress, QuadraticKelvinVoigt
-from ._stress import _elastic_integrand, _viscosity_and_tangent
+from ._materials import InstantaneousMaterial, NoStress, RelaxingMaterial
+from ._stress import _elastic_integrand, _law_from_groups, _viscosity_and_tangent
 
 __all__ = [
   "_GAM_TAIT",
@@ -84,39 +84,41 @@ def _far_field_singular_index(xi) -> int:
     raise ValueError(f"medium grid singularity must be the far-field node alone: xi + 1 == 0 at {singular.tolist()} of {values.size} nodes")
   return int(singular[0])
 
+def _elastic_heating(law, p, R, strain_rate, yT, yT3, *, xp=np):
+  """`tau:grad(u)` of an elastic law at each medium node, over `Br`."""
+  reference_radius = xp.cbrt(xp.maximum(R**3 * (yT3[:-1] - 1.0) + p["req"] ** 3, 1e-30))
+  stretch = at_set(xp.ones_like(yT), slice(None, -1), R * yT[:-1] / reference_radius)
+  integrand = _elastic_integrand(_law_from_groups(law, p, "el"), stretch, p["P8"], xp=xp)
+  stress_difference = 0.5 * integrand * stretch * (stretch**3 - 1.0)
+  return -2.0 * strain_rate * stress_difference
+
 def _instantaneous_dissipation(material, p, R, Rd, yT, yT3, iyT3, *, xp=np):
   strain_rate = Rd / R * iyT3
   heating = xp.zeros_like(yT)
-  if material.elastic is not None:
-    reference_radius = xp.cbrt(xp.maximum(R**3 * (yT3[:-1] - 1.0) + p["req"] ** 3, 1e-30))
-    stretch = at_set(xp.ones_like(yT), slice(None, -1), R * yT[:-1] / reference_radius)
-    integrand = _elastic_integrand(material.elastic, stretch, p["P8"], xp=xp)
-    stress_difference = 0.5 * integrand * stretch * (stretch**3 - 1.0)
-    heating -= 2.0 * strain_rate * stress_difference
+  if material.elastic is not None: heating += _elastic_heating(material.elastic, p, R, strain_rate, yT, yT3, xp=xp)
   if material.viscous is not None:
     shear_rate = 2.0 * xp.sqrt(3.0) * abs(strain_rate) / p["t0"]
-    viscosity, _ = _viscosity_and_tangent(material.viscous, shear_rate, xp=xp)
+    viscosity, _ = _viscosity_and_tangent(_law_from_groups(material.viscous, p, "vi"), shear_rate, xp=xp)
     heating += 12.0 * viscosity / p["viscosity_scale"] * strain_rate**2
   return p["Br"] * heating
 
 def _dissipation(material, p, R, Rd, yT, yT2, yT3, iyT3, iyT4, iyT6, *, xp=np):
-  """Medium heating for the closed-form materials."""
-  Ca, Re8, Br, ax = p["Ca"], p["Re8"], p["Br"], p["alphax"]
+  """Medium heating for the closed-form materials, a memory taken at its quasi-steady value."""
+  if isinstance(material, InstantaneousMaterial): return _instantaneous_dissipation(material, p, R, Rd, yT, yT3, iyT3, xp=xp)
+  if isinstance(material, NoStress): return xp.zeros_like(yT)
+  Ca, Re8, Br = p["Ca"], p["Re8"], p["Br"]
+  viscous = 12.0 * (Br / Re8) * (Rd / R) ** 2 * iyT6
+  if isinstance(material, RelaxingMaterial): return viscous + Br * _elastic_heating(material.elastic, p, R, Rd / R * iyT3, yT, yT3, xp=xp)
   Rst = p["req"] / R
   inner = slice(0, -1)
   x2 = (yT3[inner] - 1.0 + Rst**3) ** (2.0 / 3.0)
   ix2 = 1.0 / x2
   x4 = x2**2
-  base = at_set(
-    xp.zeros_like(yT), inner,
-    12.0 * (Br / Re8) * (Rd / R) ** 2 * iyT6[inner] + 2.0 * Br / Ca * iyT3[inner] * (Rd / R) * (yT2[inner] * ix2 - iyT4[inner] * x4),
-  )
-  if isinstance(material, InstantaneousMaterial): return _instantaneous_dissipation(material, p, R, Rd, yT, yT3, iyT3, xp=xp)
-  if isinstance(material, NoStress): return xp.zeros_like(yT)
-  if isinstance(material, QuadraticKelvinVoigt):
-    stiffening = at_set(xp.ones_like(yT), inner, 1.0 + ax * (x4 * iyT4[inner] + 2.0 * yT2[inner] * ix2 - 3.0))
-    return base * stiffening
-  return base
+  elastic = 2.0 * Br / Ca * iyT3[inner] * (Rd / R) * (yT2[inner] * ix2 - iyT4[inner] * x4)
+  # `dW/dI1` over its neo-Hookean value, 1 for the laws that do not stiffen. Only the spring stiffens, not the dashpot
+  invariant_offset = x4 * iyT4[inner] + 2.0 * yT2[inner] * ix2 - 3.0
+  elastic = elastic * (1.0 + p["alphax"] * invariant_offset + 6.0 * p["cubicx"] * invariant_offset**2)
+  return viscous + at_set(xp.zeros_like(yT), inner, elastic)
 
 def _distributed_dissipation(state, prepared, p, R, Rd, yT, iyT3, *, xp=np):
   points = prepared.reference_radius.size
@@ -208,7 +210,6 @@ def _wall_theta_bw_full(
   theta_tail,
   Tm_tail,
   kv_tail,
-  kv_end_stale,
   P,
   alpha_v,
   alpha_g,
@@ -226,32 +227,32 @@ def _wall_theta_bw_full(
   xp=np,
 ):
   """Wall energy balance with equilibrium phase change, solved on `kv in (0, 1)`."""
-  alpha_m = kv_end_stale * alpha_v + (1.0 - kv_end_stale) * alpha_g
-  beta_m = kv_end_stale * beta_v + (1.0 - kv_end_stale) * beta_g
+  def theta_of(Tw, kv): return kirchhoff_theta(Tw, kv * alpha_v + (1.0 - kv) * alpha_g, kv * beta_v + (1.0 - kv) * beta_g)
 
-  # Hoisted: these three contractions do not depend on `kv`, and the root find evaluates
+  # Hoisted: these four contractions do not depend on `kv`, and the root find evaluates
   # `resid` ~29 times per RHS call. Left inside, the Nt- and Mt-length dot products were
   # recomputed every iteration; everything that actually varies with `kv` is scalar.
   flux_fixed = xp.sum(grad_Tm[1:] * Tm_tail) + xp.sum(grad_Trans[1:] * theta_tail)
   carrier_fixed = xp.sum(grad_C[1:] * kv_tail)
+  vapor_fixed = xp.sum(grad_Trans[1:] * kv_tail)
 
   def resid(kv):
     Tw = _T_of_kv(kv, P, T8, Rvg_ratio, pressure_scale, xp=xp)
-    theta_bw = kirchhoff_theta(Tw, alpha_m, beta_m)
-    flux = grad_Tm[0] * Tw + grad_Trans[0] * theta_bw + flux_fixed
+    # the heat flux is `d theta` less the part of it that is a gradient of `kv`
+    slope_kv = kirchhoff_theta(Tw, alpha_v - alpha_g, beta_v - beta_g)
+    flux = grad_Tm[0] * Tw + grad_Trans[0] * theta_of(Tw, kv) + flux_fixed - slope_kv * (grad_Trans[0] * kv + vapor_fixed)
     denominator = (kv * Rva_diff + Rg_star) * Tw * (1.0 - kv)
     return denominator * flux + P * (grad_C[0] * kv + carrier_fixed)
 
   kv = _bracketed_root(resid, xp=xp)
-  return kirchhoff_theta(_T_of_kv(kv, P, T8, Rvg_ratio, pressure_scale, xp=xp), alpha_m, beta_m)
+  return theta_of(_T_of_kv(kv, P, T8, Rvg_ratio, pressure_scale, xp=xp), kv), kv
 
 def _apply_thermal_boundaries(theta, Tm, kv, P, p, medium, masstrans, *, xp=np):
   if medium is not None and masstrans:
-    theta = at_set(theta, -1, _wall_theta_bw_full(
+    theta_wall, kv_wall = _wall_theta_bw_full(
       theta[-2::-1],
       Tm[1:],
       kv[-2::-1],
-      kv[-1],
       P,
       p["alpha_v"],
       p["alpha_g"],
@@ -266,16 +267,17 @@ def _apply_thermal_boundaries(theta, Tm, kv, P, p, medium, masstrans, *, xp=np):
       medium.grad_Trans,
       medium.grad_C,
       xp=xp,
-    ))
+    )
+    theta, kv = at_set(theta, -1, theta_wall), at_set(kv, -1, kv_wall)
   elif medium is not None:
     theta = at_set(theta, -1, _wall_theta_bw(theta[-2::-1], Tm[1:], p["alpha_g"], p["beta_g"], medium.grad_Tm, medium.grad_Trans, xp=xp))
-  alpha_m = None
-  if masstrans:
-    alpha_m = kv * p["alpha_v"] + (1.0 - kv) * p["alpha_g"]
-    beta_m = kv * p["beta_v"] + (1.0 - kv) * p["beta_g"]
-    temperature = kirchhoff_temperature(theta, alpha_m, beta_m, xp=xp)
-    kv = at_set(kv, -1, _kv_of_T(temperature[-1], P, p["T8"], p["Rv_star"] / p["Rg_star"], p["P8"], xp=xp))
-  else:
-    temperature = kirchhoff_temperature(theta, p["alpha_g"], p["beta_g"], xp=xp)
+  if masstrans and medium is None:
+    # the wall slots hold the starting pair, so they give the fixed wall temperature; the
+    # vapour fraction there follows the pressure, and `theta` follows the vapour fraction
+    wall = kirchhoff_temperature(theta[-1], *mixture_kirchhoff(kv[-1], p, masstrans), xp=xp)
+    kv = at_set(kv, -1, _kv_of_T(wall, P, p["T8"], p["Rv_star"] / p["Rg_star"], p["P8"], xp=xp))
+    theta = at_set(theta, -1, kirchhoff_theta(wall, *mixture_kirchhoff(kv[-1], p, masstrans)))
+  alpha_m, beta_m = mixture_kirchhoff(kv, p, masstrans)
+  temperature = kirchhoff_temperature(theta, alpha_m, beta_m, xp=xp)
   if Tm is not None: Tm = at_set(Tm, 0, temperature[-1])
   return theta, Tm, kv, temperature, alpha_m

@@ -43,6 +43,7 @@ __all__ = [
   "_distributed_stress_integral",
   "_elastic_integrand",
   "_instantaneous_stress",
+  "_law_from_groups",
   "_powell_eyring_terms",
   "_stress",
   "_viscosity_and_tangent",
@@ -178,16 +179,19 @@ def _viscosity_and_tangent(model, shear_rate, *, xp=np):
       raise _MaterialDomainError("generalized viscosity became invalid")
   return viscosity, tangent
 
+def _law_from_groups(law, p, prefix):
+  """`law` carrying the numbers in `p`, which every reader of a law's fields must use.
+
+  The laws' parameters arrive through `p` so the program can be keyed by law type; reading
+  the material's own fields instead bakes in those of whichever material compiled it.
+  `law_values` returning None means the law cannot be carried that way (Ogden), and it
+  keeps its baked-in values and its content key.
+  """
+  if law is None or law_values(law) is None: return law
+  return law_with_values(law, [p[f"{prefix}{i}"] for i in range(LAW_WIDTH)])
+
 def _instantaneous_stress(material, prepared, p, R, Rd, need_rate, *, xp=np):
-  # The laws' parameters arrive through `p` so the program can be keyed by law type; the
-  # dispatch below still reads `model.field`, off a clone carrying the traced values.
-  # `law_values` returning None means the law cannot be carried that way (Ogden), and it
-  # keeps its baked-in values and its content key.
-  elastic, viscous = material.elastic, material.viscous
-  if elastic is not None and law_values(elastic) is not None:
-    elastic = law_with_values(elastic, [p[f"el{i}"] for i in range(LAW_WIDTH)])
-  if viscous is not None and law_values(viscous) is not None:
-    viscous = law_with_values(viscous, [p[f"vi{i}"] for i in range(LAW_WIDTH)])
+  elastic, viscous = _law_from_groups(material.elastic, p, "el"), _law_from_groups(material.viscous, p, "vi")
   stress_integral = 0.0
   explicit_rate = 0.0
   acceleration_coefficient = 0.0
@@ -288,9 +292,7 @@ def _stress(material, p, R, Rd, Z, instantaneous=None, need_rate=True, *, xp=np)
     if instantaneous is None:
       raise TypeError('RelaxingMaterial reached the stress without its quadrature; '
                       'the material was not prepared')
-    elastic = material.elastic
-    if law_values(elastic) is not None:
-      elastic = law_with_values(elastic, [p[f"el{i}"] for i in range(LAW_WIDTH)])
+    elastic = _law_from_groups(material.elastic, p, "el")
     wall_stretch = R / p["req"]
     half_interval = 0.5 * (wall_stretch - 1.0)
     nodes, quad_weights = instantaneous.interval_nodes, instantaneous.interval_weights
@@ -382,7 +384,8 @@ def _distributed_stress(material, prepared, p, R, Rd, state, need_rate, *, xp=np
       -hoop_stress / p["De"] + 2.0 * strain_rate * hoop_stress - nonlinear_scale * hoop_stress**2 + 2.0 * polymer_viscosity * strain_rate / p["De"]
     )
   else:
-    nonlinear_scale = p["nlx"] / polymer_viscosity
+    # the trace over the polymer modulus `polymer_viscosity / De`; without `De` the law changes with bubble size
+    nonlinear_scale = p["nlx"] * p["De"] / polymer_viscosity
     trace_factor = 1.0 + nonlinear_scale * (radial_stress + 2.0 * hoop_stress)
     radial_rate = -trace_factor * radial_stress / p["De"] - 4.0 * strain_rate * radial_stress - 4.0 * polymer_viscosity * strain_rate / p["De"]
     hoop_rate = -trace_factor * hoop_stress / p["De"] + 2.0 * strain_rate * hoop_stress + 2.0 * polymer_viscosity * strain_rate / p["De"]
@@ -413,7 +416,12 @@ def _distributed_stress(material, prepared, p, R, Rd, state, need_rate, *, xp=np
 
 def _distributed_stress_integral(prepared, p, R, Rd, state, *, xp=np):
   points = prepared.reference_radius.size
-  radius = xp.cbrt(xp.maximum(prepared.reference_radius_cubed + R**3 - 1.0, 1e-30))
-  integrand = 2.0 * (state[:points] - state[points:]) / radius
-  polymer_integral = xp.trapezoid(integrand, radius)
+  radius_cubed = xp.maximum(prepared.reference_radius_cubed + R**3 - 1.0, 1e-30)
+  stress_difference = state[:points] - state[points:]
+  # the solver's own rule: a trapezoid over Gauss nodes reports a stress the solve never used
+  if prepared.weights is not None:
+    polymer_integral = 2.0 * xp.sum(prepared.weights * stress_difference / radius_cubed)
+  else:
+    radius = xp.cbrt(radius_cubed)
+    polymer_integral = xp.trapezoid(2.0 * stress_difference / radius, radius)
   return polymer_integral - 4.0 * p["LAM"] / p["Re8"] * Rd / R

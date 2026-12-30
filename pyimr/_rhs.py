@@ -10,7 +10,7 @@ from ._arrays import at_set
 from ._config import ENTHALPY_FORMS, SECOND_ORDER_THETA, StateLayout
 from ._materials import _stress_state_count
 from ._stress import _distributed_stress, _stress
-from ._thermal import _apply_thermal_boundaries, _dissipation, _distributed_dissipation, _mie_gruneisen
+from ._thermal import _apply_thermal_boundaries, _dissipation, _distributed_dissipation, _mie_gruneisen, kirchhoff_theta
 
 __all__ = ["RhsArgs", "_pinf", "_rhs", "_rhs_args", "_sampled_pressure"]
 
@@ -95,7 +95,13 @@ def _rhs(
   distributed_stress=None,
   *,
   xp=np,
+  inertia_only=False,
 ):
+  """`dy/dt`, or with `inertia_only` just the factor `Rddot` is divided by.
+
+  That factor comes back relative to its value at a wall at rest, so it is 1 there and 0
+  where the equation is singular. `None` for the forms that have no such division.
+  """
   R = xp.maximum(y[0], 1e-8)
   Rd = y[1]
   Pv = p["Pv"]
@@ -139,7 +145,6 @@ def _rhs(
     alpha_g, beta_g, chi = p["alpha_g"], p["beta_g"], p["chi"]
     if masstrans:
       assert kv is not None  # masstrans => the vapour field was sliced out above
-      # T below uses the stale kv[-1]. IMRv2's own one-step lag, replicated deliberately.
       alpha_v, beta_v = p["alpha_v"], p["beta_v"]
       Rv_star, Rg_star = p["Rv_star"], p["Rg_star"]
       Rva_diff = Rv_star - Rg_star
@@ -148,24 +153,27 @@ def _rhs(
       ddtheta = D2 @ theta
       dkv = D1 @ kv
       ddkv = D2 @ kv
+      # `theta` depends on `kv` as well as on `T`, so its gradient is not the heat flux: take the
+      # `kv` part off. IMRv2 keeps it (docs/upstream.md).
+      theta_kv = kirchhoff_theta(T, alpha_v - alpha_g, beta_v - beta_g)
+      Kstar = kv * (alpha_v * T + beta_v) + (1.0 - kv) * (alpha_g * T + beta_g)
+      dtheta = dtheta - theta_kv * dkv  # K dT/dy
+      ddtheta = ddtheta - theta_kv * ddkv - ((alpha_v - alpha_g) * T + beta_v - beta_g) * dtheta / Kstar * dkv  # div(K grad T)
       Rmix = kv * Rv_star + (1.0 - kv) * Rg_star
       RDkv = (Rva_diff / Rmix) * dkv
       Pdot = (
         3.0
         / R
-        * (chi * (kappa - 1.0) * dtheta[-1] / R - kappa * P * Rd + kappa * P * Fom * Rv_star * dkv[-1] / (T[-1] * R * Rmix[-1] * (1.0 - kv[-1])))
+        * (chi * (kappa - 1.0) * dtheta[-1] / R - kappa * P * Rd + kappa * P * Fom * Rv_star * dkv[-1] / (R * Rmix[-1] * (1.0 - kv[-1])))
       )
       Uvel = (chi / R * (kappa - 1.0) * dtheta - ygrid * R * Pdot / 3.0) / (kappa * P) + Fom / R * RDkv
-      Kstar_g = alpha_g * T + beta_g
-      Kstar_v = alpha_v * T + beta_v
-      Kstar = kv * Kstar_v + (1.0 - kv) * Kstar_g
       nonlinear_term = (chi * ddtheta / R**2 + Pdot) * (p["kapover"] * Kstar * T / P)
       advection_term = -dtheta * (Uvel - ygrid * Rd) / R
       mass_diffusion = (Fom / R**2) * (Rva_diff / Rmix) * dkv * dtheta
-      thetadot = at_set(advection_term + nonlinear_term + mass_diffusion, -1, 0.0)
       nonlinear_diffusion = dkv * (dtheta / (Kstar * T) + RDkv)
       advection_term2 = (Uvel - Rd * ygrid) / R * dkv
       kvdot = at_set(Fom / R**2 * (ddkv - nonlinear_diffusion) - advection_term2, -1, 0.0)
+      thetadot = at_set(advection_term + nonlinear_term + mass_diffusion + theta_kv * kvdot, -1, 0.0)
     else:
       dtheta = D1 @ theta
       ddtheta = D2 @ theta
@@ -201,6 +209,7 @@ def _rhs(
     Cs = p["Cstar"]
     num = (1 + Rd / Cs) * (P - 1 - Pf8 - iWe / R + S) + R / Cs * (Pdot + iWe * Rd / R**2 + Sdot - Pf8dot) - 1.5 * (1 - Rd / (3 * Cs)) * Rd**2
     den = (1 - Rd / Cs) * R + acceleration_coefficient / Cs
+    if inertia_only: return den / (R + acceleration_coefficient / Cs)
     Rdd = num / den
   # One equation, reached nine ways. Prosperetti & Lezzi (1986) eq. 17 is a one-parameter
   # family in `lam`, first order in the wall Mach number,
@@ -209,8 +218,9 @@ def _rhs(
   #       = [1 + (1 - lam) Rd/c] hB + (R/c) hBdot,
   #
   # with lam = 0 the Keller form and lam = 1 the Herring form. Gilmore is not a member -- it
-  # is Kirkwood-Bethe, lam = 0 with the LOCAL wall sound speed rather than `Cstar` -- so the
-  # two axes below are `lam` and `local`, and the equation of state is the third.
+  # is Kirkwood-Bethe, the lam = 0 terms with the LOCAL wall sound speed rather than `Cstar`
+  # and `(1 - Rd/C)` on `(R/C) hBdot` -- so the two axes below are `lam` and `local`, and the
+  # equation of state is the third.
   #
   # As published, eq. 17 prints `=` where this has `+` between the two left-hand terms, which
   # would leave the equation with two equals signs. The `+` is what reduces to the Keller
@@ -240,9 +250,15 @@ def _rhs(
     M = Rd / Cs
     enthalpy_rate = hH * (Pdot + iWe * Rd / R**2 + Sdot) - Pf8dot
     if order == 1:
-      num = ((1 + (1.0 - lam) * M) * (hB - Pf8) + R / Cs * enthalpy_rate
+      rate_weight, added = R / Cs, acceleration_coefficient * hH / Cs
+      inertia_at_rest = R + added
+      # Kirkwood-Bethe carries `1 - Rd/C` on the enthalpy rate too, and `added` is the part of
+      # that rate proportional to `Rdd`. IMRv2 leaves the factor out (docs/upstream.md).
+      if local: rate_weight, added = (1 - M) * rate_weight, (1 - M) * added
+      num = ((1 + (1.0 - lam) * M) * (hB - Pf8) + rate_weight * enthalpy_rate
              - 1.5 * (1 - (3.0 * lam + 1.0) / 3.0 * M) * Rd**2)
-      den = (1 - (lam + 1.0) * M) * R + acceleration_coefficient * hH / Cs
+      den = (1 - (lam + 1.0) * M) * R + added
+      if inertia_only: return den / inertia_at_rest
       Rdd = num / den
     else:
       # Lezzi & Prosperetti (1987) eq. 8.7, at their own recommended (lambda, theta):
@@ -276,6 +292,7 @@ def _rhs(
       Rdd = constant / xp.where(xp.abs(q) < 1e-300, 1e-300, q)
   else:
     raise ValueError(f"radial={radial} not supported")
+  if inertia_only: return None
   if distributed_stress is None:
     out = [Rd, Rdd]
     if thetadot is not None:

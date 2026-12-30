@@ -32,7 +32,7 @@ from ._config import (
   _readonly_optional,
   _validate_inputs,
 )
-from ._integrate import integrate as _integrate
+from ._integrate import integrate as _integrate, integrate_batch as _integrate_batch, program_key, shares_one_program
 from ._prepare import (
   _collapse_memory_state,
   _prepare_distributed_stress,
@@ -47,7 +47,7 @@ from ._thermal import _apply_thermal_boundaries, _far_field_singular_index
 from .thermal_fd import finite_diff_mat
 from .thermal_spectral import chebyshev_diff_mat, nodes as chebyshev_nodes
 
-__all__ = ["PreparedProblem", "prepare", "simulate", "simulate_with_sensitivities"]
+__all__ = ["PreparedProblem", "prepare", "simulate", "simulate_batch", "simulate_with_sensitivities"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +80,7 @@ class PreparedProblem:
       object.__setattr__(self, name, MappingProxyType(value) if name == "parameters" else value)
 
   def solve(self, tv) -> SimulationResult:
+    """The configured problem at the times `tv`. The initial state holds at t = 0, not at `tv[0]`."""
 
     return _solve_prepared(self, tv)
 
@@ -87,7 +88,8 @@ class PreparedProblem:
     """The raw internal trajectory, shaped `(time, state)`.
 
     `solve` returns physical histories; ensemble and assimilation code needs the
-    vector the integrator actually advances, and `solve_from` needs one back.
+    vector the integrator actually advances, and `solve_from` needs one back. A given
+    `state` holds at `tv[0]`; without one the solve starts from the configured state at t = 0.
     """
 
     _, states, _ = _integrate_prepared(self, tv, state)
@@ -151,10 +153,12 @@ class PreparedProblem:
     `(point, parameter)` in DIMENSIONAL units.
     """
     from ._jax import _DERIVED_ORDER, sensitivities_jax
+    from .sensitivity import _path_parts, _path_value
 
     times = _validate_inputs(tv, self.config)
     paths = tuple(parameters)
     if not paths: raise ValueError("solve_sweep needs at least one parameter path")
+    for path in paths: _path_value(self.config, _path_parts(path, "sweep"), path, "sweep")  # another material's field would change nothing
     grid = np.atleast_2d(np.asarray(values, dtype=float))
     if grid.ndim != 2 or grid.shape[1] != len(paths):
       raise ValueError(f"values must be (point, {len(paths)}) to match the paths given; got {grid.shape}")
@@ -174,20 +178,24 @@ class PreparedProblem:
     """`(states, jacobian)` where `jacobian[k]` is `d state(t_k) / d state(t_0)`.
 
     The tangent linear operator of the flow. `jacobian[0]` is the identity by
-    construction, and `jacobian[k] @ v` propagates a perturbation `v` to `t_k`.
+    construction, and `jacobian[k] @ v` propagates a perturbation `v` to `t_k`. A given
+    `state` holds at `t_0 = tv[0]`; without one it is the configured solution at that time.
     """
 
     from ._jax import state_tangents_jax
 
     times = _validate_inputs(tv, self.config)
-    start = self.initial_state if state is None else _validate_state(self, state)
+    if state is not None: start = _validate_state(self, state)
+    elif times[0] == 0.0: start = self.initial_state
+    else: start = self.solve_states([0.0, times[0]])[-1]
     return state_tangents_jax(self, times, start)
 
   def solve_from(self, state, tv) -> SimulationResult:
     """Solve from an arbitrary state rather than the configured initial one.
 
     `state` is the raw internal vector, laid out as `self.layout` describes and
-    nondimensionalised the same way `initial_state` is -- not physical units.
+    nondimensionalised the same way `initial_state` is -- not physical units. It holds at
+    `tv[0]`, which is where the solve begins.
     """
 
     return _solve_prepared(self, tv, state)
@@ -216,20 +224,26 @@ def _thermal_outputs(problem: PreparedProblem, states: np.ndarray):
     if vapor_fraction is not None: vapor_fraction[index] = kv
   return bubble_temperature, medium_temperature, vapor_fraction
 
-def _reject_runaway(config, radius_ratio, stats):
+def _reject_runaway(problem, time_s, states, stats):
   """The bubble starts at its maximum radius, so growth far past it is the model failing.
 
-  qSLS at strong stiffening with relaxation near the bubble period reaches R/R0 = 2132,
-  identically at rtol 1e-3, 1e-4 and 1e-5 -- a converged property of the equations, not a
-  tolerance artifact -- and returns without raising. Silent is the danger: inference,
-  design and model selection all treat a returned result as usable.
+  A loose tolerance can step across the singularity of a first-order form and fly off beyond
+  it: qSLS at strong stiffening reaches R/R0 = 2132 under Keller-Miksis that way, and stays
+  at 1 under Gilmore. Silent is the danger, since inference, design and model selection all
+  treat a returned result as usable.
   """
+  config, radius_ratio = problem.config, states[:, 0]
   if config.max_radius_ratio is None: return
   largest = float(np.max(radius_ratio))
   if largest > config.max_radius_ratio:
+    from ._jax import singular_reason
+
+    fastest = int(np.argmax(states[:, 1]))
+    args = _rhs_args(problem, problem.parameters, medium=problem.medium)
+    crossed = singular_reason(_rhs, time_s[fastest] / problem.parameters["t0"], states[fastest], args, config)
     raise SimulationError(
       f"radius ran away to R/R0 = {largest:.4g}, above max_radius_ratio "
-      f"{config.max_radius_ratio:g}; the model is not physical here",
+      f"{config.max_radius_ratio:g}; {crossed or 'the model is not physical here'}",
       replace(stats, success=False, message="radius runaway"),
     )
 
@@ -240,7 +254,7 @@ def _build_result(problem: PreparedProblem, time_s: np.ndarray, states, stats: S
   states = np.asarray(states).T
   radius_ratio = states[:, 0]
   velocity = states[:, 1]
-  _reject_runaway(config, radius_ratio, stats)
+  _reject_runaway(problem, time_s, states, stats)
   Uc = p["Uc"]
   pressure_scale = p["P8"]
   kappa = p["kappa"]
@@ -291,20 +305,80 @@ def _integrate_prepared(problem: PreparedProblem, tv, state=None):
   states, stats = _integrate(
     _rhs, tn, start, args=args,
     rtol=config.rtol, atol=config.atol, failure="IMR integration failed", config=config,
-    max_step=None if config.max_step_s is None else config.max_step_s / p["t0"],
+    max_step=None if config.max_step_s is None else config.max_step_s / p["t0"], begin=0.0 if state is None else None,
   )
   return time_s, states, stats
 
 def _solve_prepared(problem: PreparedProblem, tv, state=None) -> SimulationResult:
-  time_s, states, stats = _integrate_prepared(problem, tv, state)
+  return _finish(problem, *_integrate_prepared(problem, tv, state))
+
+def _finish(problem: PreparedProblem, time_s, states, stats) -> SimulationResult:
   try:
     return _build_result(problem, time_s, states, stats)
   except _MaterialDomainError as error:
     raise SimulationError(f"IMR integration failed: {error}", replace(stats, success=False, message=str(error))) from error
 
 def simulate(tv, config: SimulationConfig) -> SimulationResult:
-  """Run one simulation and return immutable physical histories."""
+  """Run one simulation and return immutable physical histories at the times `tv`.
+
+  The bubble starts at `R0` at t = 0, and `tv` need not include that time.
+  """
   return prepare(config).solve(tv)
+
+def _batching_pays(problem: PreparedProblem) -> bool:
+  """Whether members like this one are cheaper together than in turn.
+
+  Only the mechanical path with a lumped stress. Measured against solving in turn, on the
+  perturbed points of one Jacobian: 1.4x to 2.1x as fast there, 0.6x with `thermal="fd"` and
+  0.4x with a distributed stress. The implicit spectral path ran 1.7x as fast at `Nt=12` on
+  members that alike, but loses on unlike ones (see `solve_sweep`), so it is left out too.
+  """
+  config = problem.config
+  return not config.bubtherm and problem.distributed_stress is None and shares_one_program(config.material)
+
+def simulate_batch(tv, configs) -> list[SimulationResult | SimulationError]:
+  """`simulate(tv, config)` for each of `configs`, sharing one compiled program where that helps.
+
+  Entry `i` is what `simulate` returns for `configs[i]`, or the `SimulationError` it would have
+  raised, with the same message: a member that fails takes nothing else down. Every guard, and
+  the retry on a second solver when the steps run out, applies to each member as it would alone.
+
+  Members are batched when they differ only in numbers the program takes as inputs -- the
+  material's parameters, `Req` -- and are solved one after another when they do not, or when
+  batching is known to be slower: bubble thermal, distributed stress and `Ogden`. The batch runs
+  until its slowest member is done, so it suits members that are alike, such as the perturbed
+  points of a Jacobian. Each new width compiles once.
+  """
+  results: list = [None] * len(configs)
+  shared: dict = {}
+  for index, config in enumerate(configs):
+    try:
+      problem = prepare(config)
+      if _batching_pays(problem):
+        scale = problem.parameters["t0"]
+        options = {"args": _rhs_args(problem, problem.parameters, medium=None), "rtol": config.rtol, "atol": config.atol,
+                   "max_step": None if config.max_step_s is None else config.max_step_s / scale, "config": config}
+        time_s = _validate_inputs(tv, config)
+        key = program_key(time_s / scale, problem.initial_state, **options)
+        shared.setdefault(key, []).append((index, problem, time_s, options))
+      else:
+        results[index] = problem.solve(tv)
+    except SimulationError as error:
+      results[index] = error
+  for members in shared.values():
+    _, first, time_s, options = members[0]
+    if len(members) == 1: solved = [None]
+    else:
+      solved = _integrate_batch(_rhs, time_s / first.parameters["t0"], np.stack([problem.initial_state for _, problem, _, _ in members]),
+                                groups=[problem.parameters for _, problem, _, _ in members], begin=0.0, **options)
+    for (index, problem, _, _), outcome in zip(members, solved, strict=True):
+      try:
+        if outcome is None: results[index] = problem.solve(tv)
+        elif outcome[1].success: results[index] = _finish(problem, time_s, *outcome)
+        else: results[index] = SimulationError(f"IMR integration failed: {outcome[1].message}", outcome[1])
+      except SimulationError as error:
+        results[index] = error
+  return results
 
 def simulate_with_sensitivities(tv, config: SimulationConfig, parameters):
   """Run one simulation with forward sensitivities."""

@@ -100,9 +100,9 @@ transfer, mass transfer, and the specialized constitutive models, and separately
 checks closed forms, reduction limits, and every analytic tangent against
 independent centered differences.
 
-PyIMR reproduces IMRv2 except where upstream is wrong. Eight defects were found
+PyIMR reproduces IMRv2 except where upstream is wrong. Eleven defects were found
 and each correction validated against something other than upstream — a closed
-form, an independent equation of state, or a reduction limit.
+form, an independent equation of state, a separate solver, or a reduction limit.
 
 ```bash
 pytest                  # everything, including numerical validation
@@ -127,6 +127,8 @@ visible.
 
 API reference: `pip install 'PyIMR[docs]'`, then `python tools/api_docs.py`
 (every public module; `python -m pdoc pyimr` alone stops at the package page).
+
+To work on PyIMR itself, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Citation
 

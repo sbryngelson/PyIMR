@@ -9,12 +9,13 @@ Method follows Sanchez et al., Soft Matter 2026 (doi:10.1039/D5SM01193K).
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
 
-from ._config import OPERATORS
+from ._config import OPERATORS, SimulationConfig, SimulationError
 from ._validate import deviation_for, finite_array, positive_integer
 from ._materials import (
   ArrudaBoyce,
@@ -45,6 +46,7 @@ from ._materials import (
   Yeoh,
   Zener,
 )
+from ._solver import simulate, simulate_batch
 from .discriminate import laplace_log_evidence
 from .noise import marginal_log_likelihood, whitening
 from .prior import (
@@ -59,7 +61,7 @@ from .prior import (
 
 __all__ = [
   "DYNAMICS_MODELS", "EXTENDED_MODELS", "PARAMETER_BOUNDS", "STANDARD_MODELS", "CandidateFit",
-  "CandidateModel",
+  "CandidateModel", "ForwardModel",
   "bounds_for_invariant", "candidate_log_evidence", "compare", "fit_candidate", "grid_ready",
   "evaluate_at", "log_evidence", "parameter_grid", "physical_from_unit",
   "redundancy_over_grid", "solve_grid",
@@ -399,6 +401,33 @@ def evaluate_at(candidate, solve, fields):
   return solve(candidate.build(fields), {a: fields[a] for a in candidate.config_axes})
 
 
+@dataclass(frozen=True, slots=True)
+class ForwardModel:
+  """The `solve` callback for one record, able to take a Jacobian's columns together.
+
+  `configure(material, config)` returns the `SimulationConfig` to solve over `times`, where
+  `config` holds the candidate's configuration axes. Pass the instance anywhere a `solve` is
+  taken: called, it returns `(radius, stress)`, or `None` for a point that will not integrate.
+  `fit_candidate` also finds `batch` on it, and one object carrying both is what keeps the
+  batched and the single solve the same model.
+  """
+
+  times: np.ndarray
+  configure: Callable[[MaterialModel, dict], SimulationConfig]
+
+  def __call__(self, material, config):
+    try: return self._pair(simulate(self.times, self.configure(material, config)))
+    except SimulationError: return None
+
+  def batch(self, members):
+    """`(radius, stress)` or `None` for each `(material, config)`; see `simulate_batch`."""
+    return [self._pair(item) for item in simulate_batch(self.times, [self.configure(*member) for member in members])]
+
+  @staticmethod
+  def _pair(result):
+    return None if isinstance(result, SimulationError) else (result.radius_ratio, result.stress_integral_pa)
+
+
 def physical_from_unit(axes, unit_point, bounds=None):
   """Parameters from a point in the unit cube: the inverse of `normalize_log_coordinates`.
 
@@ -418,7 +447,7 @@ def solve_grid(candidate, solve, *, count, bounds=None):
   """Evaluate a candidate over its grid. `solve(material, config)` returns `(radius, stress)`.
 
   Every point must solve. A sweep whose points can fail wants its own loop, marking the
-  failures so they can be dropped from the prior -- `examples/windowed_selection.py`.
+  failures so they can be dropped from the prior -- `examples/measured_selection.py`.
   """
   points, normalized = parameter_grid(candidate.axes, count, bounds)
   solved = [evaluate_at(candidate, solve, dict(zip(candidate.axes, row))) for row in points]
@@ -503,6 +532,14 @@ class CandidateFit:
     """Whether a second basin came within one nat of the best."""
     return len(self.costs) > 1 and (self.costs[1] - self.costs[0]) < 1.0
 
+def _noise_model(times, scale, samples, correlation_time_s):
+  """The whitening both the fit and its evidence use. A time in seconds needs times in seconds:
+  sample numbers instead put neighbours a second apart, which is independent noise."""
+  if times is None:
+    if correlation_time_s is not None: raise ValueError("correlation_time_s needs the sample times; pass times=")
+    times = np.arange(samples)
+  return whitening(times, np.broadcast_to(scale, (samples,)), correlation_time_s)
+
 def fit_candidate(candidate, solve, observed, deviation, *, correlation_time_s=None, times=None,
                   bounds=None, starts=8, seed=0, max_evaluations=200, separation=1e-2, seeds=None):
   """Fit a candidate by multistart least squares in the prior's unit coordinates.
@@ -529,14 +566,22 @@ def fit_candidate(candidate, solve, observed, deviation, *, correlation_time_s=N
   itself, which costs `p` extra solves an iteration and is what makes this work for axes
   that are not material fields.
 
+  COST. Those `p` solves are independent, and a `solve` with a `batch` method gets them in one
+  call: `batch(members)` takes a list of `(material, config)` and returns what `solve` would for
+  each, `None` where a member will not integrate. `ForwardModel` is one ready made. scipy still
+  chooses the points, so the steps, their handling at the bounds and the counts below are the
+  same either way; a member that fails is penalised alone, and a `batch` that raises is redone
+  one solve at a time with a warning. Any other callable is called once per solve, as before.
+
   `seeds` are starting points in the same unit coordinates, tried in addition to the
   hypercube. Use them when a converged neighbouring fit exists -- the same candidate through a
   forward model that differs only by added physics, say -- because a good start beats a larger
   budget on a rough objective, and a larger budget can even do worse.
 
-  BUDGET. That differencing makes `max_evaluations` mean far less than it appears to: an
-  iteration costs `p + 1` solves, so 80 evaluations is about sixteen steps in four
-  dimensions. Measured on a synthetic qSLS record, `starts=4, max_evaluations=80` reaches
+  BUDGET. `max_evaluations` is scipy's `max_nfev`: the trial points allowed to EACH start, not
+  counting the Jacobian's. A start can therefore cost `(p + 1) * max_evaluations` solves, and
+  `CandidateFit.evaluations` is where all of them are counted, over every start, batched or
+  not. Measured on a synthetic qSLS record, `starts=4, max_evaluations=80` reaches
   `chi_squared` of 27.3 against the generating point's 0.85 -- worse than the truth, which
   is what an under-converged fit looks like -- while `starts=6, max_evaluations=150` reaches
   0.64. Check `chi_squared` against the truth where you have one, and treat a fit that
@@ -549,8 +594,7 @@ def fit_candidate(candidate, solve, observed, deviation, *, correlation_time_s=N
   if not 0.0 < float(separation) < 1.0: raise ValueError("separation must lie in (0, 1)")
   measured = np.asarray(observed, dtype=float).ravel()
   scale = deviation_for(deviation, measured.size)
-  noise = whitening(np.arange(measured.size) if times is None else times,
-                    np.broadcast_to(scale, measured.shape), correlation_time_s)
+  noise = _noise_model(times, scale, measured.size, correlation_time_s)
 
   # An optimiser walking a six-dimensional box WILL step somewhere the material does not
   # integrate -- Gent locks up, a collapse outruns the step budget, a constructor refuses
@@ -560,15 +604,16 @@ def fit_candidate(candidate, solve, observed, deviation, *, correlation_time_s=N
   # mostly failed is not a fit, and nothing else would say so.
   attempted = failed = 0
 
-  def residual(point):
-    nonlocal attempted, failed
-    attempted += 1
+  def attempt(call, point):
     values = physical_from_unit(candidate.axes, np.clip(point, 0.0, 1.0), bounds)
     try:
-      solved = evaluate_at(candidate, solve, dict(zip(candidate.axes, values, strict=True)))
+      return evaluate_at(candidate, call, dict(zip(candidate.axes, values, strict=True)))
     except Exception:                                # noqa: BLE001 -- an excursion, not a bug
-      failed += 1
-      return np.full(measured.size, _UNREACHABLE)
+      return None
+
+  def score(solved):
+    nonlocal attempted, failed
+    attempted += 1
     if solved is None:
       failed += 1
       return np.full(measured.size, _UNREACHABLE)
@@ -581,6 +626,26 @@ def fit_candidate(candidate, solve, observed, deviation, *, correlation_time_s=N
       failed += 1
       return np.full(measured.size, _UNREACHABLE)
     return noise.apply(radius - measured)
+
+  def residual(point): return score(attempt(solve, point))
+
+  batch = getattr(solve, "batch", None)
+
+  def columns(_residual, points):
+    """Residuals at the points scipy differences one Jacobian from, which it asks for together."""
+    assert batch is not None
+    points = list(points)
+    # a material that refuses its own arguments never reaches the batch
+    members = [attempt(lambda material, config: (material, config), point) for point in points]
+    built = [member for member in members if member is not None]
+    try:
+      solved = list(batch(built)) if built else []
+    except Exception as error:                       # noqa: BLE001
+      warnings.warn(f"the batched solve raised ({error}); solving its members one at a time", RuntimeWarning, stacklevel=2)
+      return [residual(point) for point in points]
+    if len(solved) != len(built): raise ValueError(f"batch returned {len(solved)} results for {len(built)} members")
+    remaining = iter(solved)
+    return [score(None if member is None else next(remaining)) for member in members]
 
   rng = np.random.default_rng(int(seed))
   count, dimension = int(starts), candidate.dimension
@@ -606,7 +671,8 @@ def fit_candidate(candidate, solve, observed, deviation, *, correlation_time_s=N
 
   endpoints = []
   for start in points:
-    outcome = least_squares(residual, start, bounds=(0.0, 1.0), max_nfev=int(max_evaluations), x_scale="jac")
+    outcome = least_squares(residual, start, bounds=(0.0, 1.0), max_nfev=int(max_evaluations), x_scale="jac",
+                            workers=None if batch is None else columns)
     # a start that never escaped the penalty region reached no fit at all, and averaging it
     # in with the real ones would put a spurious mode in `modes`
     if np.isfinite(outcome.cost) and 2.0 * outcome.cost / measured.size < _UNREACHABLE**2:
@@ -671,8 +737,7 @@ def candidate_log_evidence(candidate, solve, observed, deviation, unit_point, *,
       raise ValueError(f"solve returned {radius.size} samples against {measured.size} observations")
     return radius
 
-  noise = whitening(np.arange(measured.size) if times is None else times,
-                    np.broadcast_to(scale, measured.shape), correlation_time_s)
+  noise = _noise_model(times, scale, measured.size, correlation_time_s)
   residual = noise.apply(trace(unit) - measured)
   jacobian = np.empty((residual.size, unit.size))
   for index in range(unit.size):

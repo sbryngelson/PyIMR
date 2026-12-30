@@ -106,6 +106,11 @@ reducing to `QuadraticZener` exactly. On measured collapses `I1 - 3` reaches
 Zener without the parallel spring: no modulus, no retardation, an elastic
 target of zero.
 
+`NeoHookeanKelvinVoigt` and `NoStress` carry no memory. The first is the
+closed form of `NeoHookean` with `Newtonian`. `NoStress()` takes no arguments
+and sets the medium's stress to zero, leaving pressure, surface tension and the
+liquid's inertia.
+
 ### Relaxation for any elastic law
 
 Each Zener above carries its own hand-derived stress integral, so relaxation
@@ -196,6 +201,13 @@ material = Giesekus(
 )
 ```
 
+At each material point, with `mu_p = viscosity * (1 - retardation/relaxation)`,
+`lambda` the relaxation time and `t'` the upper-convected rate of the polymer
+stress `t`:
+
+- `Giesekus`: `t + lambda t' + mobility (lambda/mu_p) t.t = 2 mu_p D`;
+- `LinearPTT`: `(1 + extensibility (lambda/mu_p) tr t) t + lambda t' = 2 mu_p D`.
+
 `result.stress_state` contains radial stress followed by hoop stress on
 `result.stress_reference_radius_ratio`.
 
@@ -213,8 +225,9 @@ substantially smaller and faster.
 
 ## Collapse-state shooting
 
-Memory materials can initialize from a resolved equilibrium-to-maximum-radius
-precursor rather than an assumed unstressed state:
+`Zener`, `QuadraticZener`, `OldroydB`, `Giesekus` and `LinearPTT` can initialize from
+a resolved equilibrium-to-maximum-radius precursor rather than an assumed unstressed
+state:
 
 ```python
 from pyimr import CollapseInitialization
@@ -233,6 +246,9 @@ the complete memory state at the maximum. `CollapseStats` records the root,
 achieved maximum, integration work, and immutable stress state. Sensitivities
 differentiate the event time and shooting root implicitly. Oldroyd-B and
 distributed Giesekus/PTT states use the same mechanism; the Zener precursor
-retains the upstream IMRv2 formulation.
+retains the upstream IMRv2 formulation. That is not the law `Zener` then solves: it adds
+the relaxing stress to the spring instead of relaxing the total, and ignores the
+retardation time. For the example above it starts from a stress of -0.171, against -0.033
+for `QuadraticZener` at zero stiffening, which is the same material.
 
 [Back to the README](../README.md)

@@ -90,6 +90,25 @@ def test_the_grid_matches_adaptive_integration(chi_squared, count, measured):
   assert value == pytest.approx(reference, abs=1e-4)
 
 
+@pytest.mark.parametrize("count", [1, 60, 201, 2010, 20100])
+@pytest.mark.parametrize("beta", [0.0, 0.01, 0.1, 0.225, 0.975, 4.0, 30.0])
+def test_the_default_marginal_resolves_a_narrow_peak(beta, count):
+  """The integrand is `beta / sqrt(2N)` wide, so a fixed grid steps over it: 200 uniform nodes
+  were 19 nats low at `beta = 0.225`, `N = 2010`. The reference is split at the peak, because
+  adaptive integration over the whole range can miss it too."""
+  chi_squared = count * beta**2
+  low, high = 0.05, 10.0
+  best = float(np.clip(beta, low, high))
+  def exponent(b): return -0.5 * (chi_squared / b**2 + 2.0 * count * np.log(b))
+  # the scale it varies on: the peak's width inside the range, the decay length at an edge
+  width = best / np.sqrt(2.0 * count) if low < beta < high else 1.0 / max(abs(chi_squared / best**3 - count / best), 1.0)
+  cuts = np.unique(np.clip(best + width * np.array([-1e9, -30, -10, -3, 0, 3, 10, 30, 100, 1e9]), low, high))
+  total = sum(quad(lambda b: np.exp(exponent(b) - exponent(best)) / (1.0 + b**2), a, b, limit=400)[0]
+              for a, b in zip(cuts[:-1], cuts[1:]))
+  reference = exponent(best) + np.log(total) - np.log(np.arctan(high) - np.arctan(low))
+  assert marginal_log_likelihood(chi_squared, count) == pytest.approx(reference, abs=1e-6)
+
+
 def test_the_grid_converges(measured):
   values = [marginal_log_likelihood(25.0, 100, **dict(zip(("nodes", "weights"), beta_quadrature(count=n)))) for n in (200, 800, 3200)]
   measured("grid convergence", "  ".join(f"{v:.6f}" for v in values))
@@ -215,9 +234,9 @@ def test_predicted_spread_separates_a_conditioned_model_from_a_chaotic_one(measu
     )
     return predicted_spread(config, times)
 
-  # The strong-stiffening case is now refused outright: it expands to R/R0 = 2132 after
-  # collapse, which is the model failing rather than merely being sensitive. That is a
-  # stronger exclusion than the spread argument, and it comes first.
+  # The strong-stiffening case is now refused outright: at this tolerance it steps over the
+  # singularity of Keller-Miksis and expands to R/R0 = 2132. That is a stronger exclusion
+  # than the spread argument, and it comes first.
   assert spread(3.594) is None, "a runaway must not reach the spread estimator at all"
 
   # With the guard off, the estimator still has to separate the two, which is what this
@@ -317,6 +336,30 @@ def test_whitening_recovers_unit_residuals_from_correlated_noise():
   assert estimated == pytest.approx(rho, abs=0.05)
   spread = np.full(401, deviation)
   assert np.std(whitening(times, spread, tau).apply(observed)) == pytest.approx(1.0, abs=0.1)
+
+
+@pytest.mark.parametrize("times", [
+  np.linspace(0.0, 400.0, 2001),
+  np.cumsum(np.geomspace(0.02, 2.0, 2000)),
+  np.concatenate([np.arange(0.0, 20.0, 0.02), np.arange(20.0, 1020.0, 1.0)]),
+], ids=["even", "graded", "two frame rates"])
+def test_the_correlation_time_is_recovered_from_uneven_samples(times, measured):
+  """The median spacing stood for all of them and gave 0.59 and 0.05 on the uneven grids here."""
+  from pyimr.noise import correlation_time_from, whitening
+
+  factor = whitening(times, 1.0, 1.0).factor
+  rng = np.random.default_rng(0)
+  estimates = [correlation_time_from(factor @ rng.standard_normal(times.size), times)[0] for _ in range(60)]
+  measured("correlation time, truth 1", f"median {np.median(estimates):.3f}, scatter {np.std(estimates):.3f}")
+  assert np.median(estimates) == pytest.approx(1.0, abs=0.1)
+
+
+def test_the_correlation_time_refuses_times_it_cannot_use():
+  from pyimr.noise import correlation_time_from
+
+  wave, times = np.sin(np.linspace(0.0, 4.0, 50)), np.linspace(0.0, 1.0, 50)
+  with pytest.raises(ValueError, match="increasing"): correlation_time_from(wave, times[::-1])
+  with pytest.raises(ValueError, match="50 residuals"): correlation_time_from(wave, times[:-1])
 
 
 def test_correlation_deflates_smooth_differences_and_amplifies_rough_ones():
@@ -506,6 +549,19 @@ def test_a_candidate_the_existing_parameters_reproduce_explains_nothing():
   assert got.joint == pytest.approx(0.0, abs=1e-9)
 
 
+def test_a_parameter_the_data_cannot_see_absorbs_nothing():
+  """A zero or repeated Jacobian column adds nothing to the span, so it must not change a score."""
+  import numpy as np
+  from pyimr.noise import enrichment_overlap
+
+  jacobian, delta, spare = _orthonormal_setup(np.random.default_rng(1), samples=30)
+  directions = {"exact": delta, "mixed": 0.6 * delta + 0.8 * spare}
+  for extra in (np.zeros((30, 5)), jacobian[:, :1] * np.arange(1.0, 6.0)):
+    got = enrichment_overlap(delta, np.column_stack([jacobian, extra]), directions)
+    assert got.removable["exact"] == pytest.approx(1.0)
+    assert got.removable["mixed"] == pytest.approx(0.36)
+
+
 def test_candidates_proposing_the_same_curve_do_not_count_twice():
   """`joint` is the span, not the sum: two names for one direction remove it once."""
   import numpy as np
@@ -561,6 +617,19 @@ def test_a_wrong_signed_candidate_cannot_help_however_large_its_overlap():
   assert "unreachable: hurts" in got.summary
   # and the joint reach counts only what a fit could actually take
   assert got.joint == pytest.approx(0.64)
+
+
+def test_the_physics_that_made_the_data_is_reachable_from_data_minus_model():
+  """Pins the sign convention: data built with a POSITIVE amount of the missing physics."""
+  from pyimr.noise import discrepancy, enrichment_overlap
+
+  jacobian, missing, _ = _orthonormal_setup(np.random.default_rng(7))
+  model = jacobian @ np.array([1.0, -2.0, 0.5])
+  data = model + 3.0 * missing
+  right = discrepancy(data - model, jacobian).identifiable
+  assert enrichment_overlap(right, jacobian, {"missing": missing}).joint == pytest.approx(1.0)
+  wrong = discrepancy(model - data, jacobian).identifiable
+  assert enrichment_overlap(wrong, jacobian, {"missing": missing}).best is None
 
 
 def test_a_two_sided_amplitude_may_use_either_direction():

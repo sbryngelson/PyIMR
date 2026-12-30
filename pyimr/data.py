@@ -64,21 +64,29 @@ def natural_frequency(
   return omega, damping
 
 def collapse_features(time_s, radius_m, *, refine=True):
-  """Collapse times and rebound peak radii from a measured trace."""
+  """Collapse times, rebound peak radii and peak times from a measured trace.
+
+  A turning point held over several equal samples is placed at the middle of them.
+  """
   time, radius = _trace(time_s, radius_m)
-  slope = np.diff(radius)
+  # a run of equal samples counts as one: a camera reads whole pixels, so turning points are often flat
+  first = np.flatnonzero(np.concatenate([[True], np.diff(radius) != 0.0]))
+  last = np.append(first[1:] - 1, radius.size - 1)
+  slope = np.diff(radius[first])
   turning = np.flatnonzero(slope[:-1] * slope[1:] < 0.0) + 1
   minima = turning[slope[turning] > 0.0]
   maxima = turning[slope[turning] < 0.0]
 
-  def sharpen(index):
-    left, middle, right = radius[index - 1], radius[index], radius[index + 1]
-    denominator = left - 2.0 * middle + right
-    if not refine or denominator == 0.0: return time[index], middle
-    shift = 0.5 * (left - right) / denominator
-    if abs(shift) > 1.0: return time[index], middle
-    step = time[index + 1] - time[index - 1]
-    return (time[index] + 0.5 * shift * step, middle - 0.25 * (left - right) * shift)
+  def sharpen(run):
+    index = first[run]
+    if last[run] > index: return 0.5 * (time[index] + time[last[run]]), radius[index]
+    if not refine: return time[index], radius[index]
+    # the vertex of the parabola through this sample and its neighbours, at whatever spacing they have
+    before, after = time[index] - time[index - 1], time[index + 1] - time[index]
+    rise, fall = (radius[index] - radius[index - 1]) / before, (radius[index + 1] - radius[index]) / after
+    curvature = (fall - rise) / (before + after)
+    gradient = (rise * after + fall * before) / (before + after)
+    return time[index] - 0.5 * gradient / curvature, radius[index] - 0.25 * gradient**2 / curvature
 
   collapse = np.array([sharpen(i)[0] for i in minima])
   peaks = np.array([sharpen(i) for i in maxima]).reshape(-1, 2)

@@ -7,6 +7,14 @@ models. It also checks:
 - composable neo-Hookean/Newtonian dynamics against the closed-form
   Kelvin-Voigt path;
 - elastic and viscous reduction limits;
+- every constitutive law away from those limits, against its strain energy, flow
+  curve, relaxation equation, history integral or tensor equation;
+- Gilmore's equation, and the Tait and Noble-Abel equations of state under it, against a
+  separate solver written in SI units;
+- the mass of air in the bubble, which no term may change, and the coupled gas, vapour and
+  liquid-heat equations against a second implementation;
+- the heat a medium gains against the work of its own stress, integrated over the
+  liquid;
 - analytic stress-rate and acceleration tangents against centered finite
   differences;
 - Giesekus and linear PTT convergence to Oldroyd-B;
@@ -42,7 +50,7 @@ trajectories are:
 | neo-Hookean Kelvin-Voigt parameter grid | 6.3e-05 |
 | quadratic Kelvin-Voigt | 1.7e-05 |
 | Oldroyd-B | 6.2e-05 |
-| thermal and mass-transfer branches | 1.6e-05 |
+| thermal branches | 1.6e-05 |
 | compressible radial-equation families | 1.6e-05 |
 
 These are numerical comparisons with the reference implementation, not

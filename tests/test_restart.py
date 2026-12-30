@@ -181,3 +181,20 @@ def test_a_malformed_chunk_is_refused(chunk):
   members = np.asarray(problem.initial_state, dtype=float)[None, :].repeat(4, axis=0)
   with pytest.raises(ValueError, match="chunk must be a positive integer"):
     problem.solve_ensemble(members, _TIMES, chunk=chunk)
+
+
+@pytest.mark.parametrize("route", ["ensemble", "tangents"])
+def test_a_second_time_grid_of_the_same_length_is_solved_on_its_own_times(route):
+  """The compiled program is cached by the number of times, so it must be handed the times themselves.
+
+  With the grid baked in, a second window of equal length got the first window's answer.
+  """
+  problem = _problem()
+  start = np.asarray(problem.initial_state, dtype=float)
+
+  def states(times):
+    return problem.solve_ensemble(start[None], times)[0][0] if route == "ensemble" else problem.state_tangents(times)[0]
+
+  for end in (10e-6, 25e-6):
+    times = np.linspace(0.0, end, 31)
+    np.testing.assert_allclose(states(times), problem.solve_states(times), atol=1e-9, rtol=1e-9)

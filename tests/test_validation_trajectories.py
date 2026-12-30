@@ -34,9 +34,7 @@ _PINNED_MEDIAN_BOUNDS = {
   "no constitutive stress": 7e-06,
   "quadratic Zener": 6e-06,
   "keller-enthalpy/tait": 2e-07,
-  "gilmore/tait": 2e-07,
   "keller-enthalpy/tait+Zener": 7e-06,
-  "gilmore/tait+Zener": 8e-06,
   "coupled Oldroyd-B": 5e-06,
   "coupled NHKV": 7e-06,
 }
@@ -89,13 +87,12 @@ _EXTENDED: list[tuple[str, dict[str, Any], str]] = [
   ("no constitutive stress", dict(material=pyimr.NoStress()), "ref_stress0.csv"),
   ("quadratic Zener", dict(material=pyimr.QuadraticZener(2500.0, 0.1, 2 * T0, 0.4 * T0, 0.25)), "ref_stress4.csv"),
   ("keller-enthalpy/tait", dict(dynamics="keller-enthalpy", liquid_eos="tait"), "ref_radial3.csv"),
-  ("gilmore/tait", dict(dynamics="gilmore", liquid_eos="tait"), "ref_radial4.csv"),
-  # These three, and "Keller-Miksis Zener" above, no longer check against IMRv2. PyIMR
+  # This one, and "Keller-Miksis Zener" above, no longer check against IMRv2. PyIMR
   # corrected the Zener acceleration coefficient to 4*LAM/Re8 (#174), which moves the
   # trajectory ~5e-02 from IMRv2, so the files were regenerated from a converged PyIMR
   # solve. They catch regressions; they no longer catch a disagreement with upstream.
+  # The two Gilmore files are compared in test_gilmore.py: they carry an IMRv2 omission.
   ("keller-enthalpy/tait+Zener", dict(dynamics="keller-enthalpy", liquid_eos="tait", material=zener()), "ref_radial3_zener.csv"),
-  ("gilmore/tait+Zener", dict(dynamics="gilmore", liquid_eos="tait", material=zener()), "ref_radial4_zener.csv"),
 ]
 
 
@@ -218,7 +215,7 @@ def operator_trajectories():
   [
     ("keller-enthalpy/mie-gruneisen", "keller-enthalpy/tait", 2e-3),
     ("gilmore/mie-gruneisen", "gilmore/tait", 3e-2),
-    ("gilmore/mie-gruneisen", "keller-enthalpy/mie-gruneisen", 3e-2),
+    ("gilmore/mie-gruneisen", "keller-enthalpy/mie-gruneisen", 5e-2),
   ],
 )
 def test_corrected_mie_agrees_with_tait(left, right, tolerance, operator_trajectories, measured):

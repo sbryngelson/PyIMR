@@ -82,18 +82,21 @@ def program_key(times, initial, *, args, rtol, atol, label="", max_step=None, co
     None if config is None else config.max_wall_mach,
   )
 
-def integrate(rhs, times, initial, *, args, rtol, atol, failure, label="", max_step=None, config=None) -> tuple[np.ndarray, SolverStats]:
-  """Run `rhs` over `times`, returning `(states, stats)` and raising on failure."""
+def integrate(rhs, times, initial, *, args, rtol, atol, failure, label="", max_step=None, config=None, begin=None) -> tuple[np.ndarray, SolverStats]:
+  """Run `rhs` over `times`, returning `(states, stats)` and raising on failure.
+
+  `initial` holds at `begin`, or at the first of `times` when that is not given.
+  """
   from ._jax import integrate_jax
 
   key = program_key(times, initial, args=args, rtol=rtol, atol=atol, label=label, max_step=max_step, config=config)
   return integrate_jax(
     rhs, times, initial, args=args, rtol=rtol, atol=atol, failure=failure, label=label, max_step=max_step,
-    cache_key=key, config=config
+    cache_key=key, config=config, begin=begin
   )
 
 def integrate_batch(
-  rhs, times, initials, *, args, groups, rtol, atol, label="", max_step=None, config=None
+  rhs, times, initials, *, args, groups, rtol, atol, label="", max_step=None, config=None, begin=None
 ) -> list[tuple[np.ndarray, SolverStats]]:
   """`integrate` for members whose `program_key` agrees: `(states, stats)` for each, none raised.
 
@@ -105,5 +108,5 @@ def integrate_batch(
   key = program_key(times, initials[0], args=args, rtol=rtol, atol=atol, label=label, max_step=max_step, config=config)
   return integrate_jax(
     rhs, times, initials, args=args, rtol=rtol, atol=atol, failure="", label=label, max_step=max_step,
-    cache_key=(*key, "batch"), config=config, groups=groups
+    cache_key=(*key, "batch"), config=config, groups=groups, begin=begin
   )

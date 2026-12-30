@@ -80,6 +80,7 @@ class PreparedProblem:
       object.__setattr__(self, name, MappingProxyType(value) if name == "parameters" else value)
 
   def solve(self, tv) -> SimulationResult:
+    """The configured problem at the times `tv`. The initial state holds at t = 0, not at `tv[0]`."""
 
     return _solve_prepared(self, tv)
 
@@ -87,7 +88,8 @@ class PreparedProblem:
     """The raw internal trajectory, shaped `(time, state)`.
 
     `solve` returns physical histories; ensemble and assimilation code needs the
-    vector the integrator actually advances, and `solve_from` needs one back.
+    vector the integrator actually advances, and `solve_from` needs one back. A given
+    `state` holds at `tv[0]`; without one the solve starts from the configured state at t = 0.
     """
 
     _, states, _ = _integrate_prepared(self, tv, state)
@@ -174,20 +176,24 @@ class PreparedProblem:
     """`(states, jacobian)` where `jacobian[k]` is `d state(t_k) / d state(t_0)`.
 
     The tangent linear operator of the flow. `jacobian[0]` is the identity by
-    construction, and `jacobian[k] @ v` propagates a perturbation `v` to `t_k`.
+    construction, and `jacobian[k] @ v` propagates a perturbation `v` to `t_k`. A given
+    `state` holds at `t_0 = tv[0]`; without one it is the configured solution at that time.
     """
 
     from ._jax import state_tangents_jax
 
     times = _validate_inputs(tv, self.config)
-    start = self.initial_state if state is None else _validate_state(self, state)
+    if state is not None: start = _validate_state(self, state)
+    elif times[0] == 0.0: start = self.initial_state
+    else: start = self.solve_states([0.0, times[0]])[-1]
     return state_tangents_jax(self, times, start)
 
   def solve_from(self, state, tv) -> SimulationResult:
     """Solve from an arbitrary state rather than the configured initial one.
 
     `state` is the raw internal vector, laid out as `self.layout` describes and
-    nondimensionalised the same way `initial_state` is -- not physical units.
+    nondimensionalised the same way `initial_state` is -- not physical units. It holds at
+    `tv[0]`, which is where the solve begins.
     """
 
     return _solve_prepared(self, tv, state)
@@ -297,7 +303,7 @@ def _integrate_prepared(problem: PreparedProblem, tv, state=None):
   states, stats = _integrate(
     _rhs, tn, start, args=args,
     rtol=config.rtol, atol=config.atol, failure="IMR integration failed", config=config,
-    max_step=None if config.max_step_s is None else config.max_step_s / p["t0"],
+    max_step=None if config.max_step_s is None else config.max_step_s / p["t0"], begin=0.0 if state is None else None,
   )
   return time_s, states, stats
 
@@ -311,7 +317,10 @@ def _finish(problem: PreparedProblem, time_s, states, stats) -> SimulationResult
     raise SimulationError(f"IMR integration failed: {error}", replace(stats, success=False, message=str(error))) from error
 
 def simulate(tv, config: SimulationConfig) -> SimulationResult:
-  """Run one simulation and return immutable physical histories."""
+  """Run one simulation and return immutable physical histories at the times `tv`.
+
+  The bubble starts at `R0` at t = 0, and `tv` need not include that time.
+  """
   return prepare(config).solve(tv)
 
 def _batching_pays(problem: PreparedProblem) -> bool:
@@ -359,7 +368,7 @@ def simulate_batch(tv, configs) -> list[SimulationResult | SimulationError]:
     if len(members) == 1: solved = [None]
     else:
       solved = _integrate_batch(_rhs, time_s / first.parameters["t0"], np.stack([problem.initial_state for _, problem, _, _ in members]),
-                                groups=[problem.parameters for _, problem, _, _ in members], **options)
+                                groups=[problem.parameters for _, problem, _, _ in members], begin=0.0, **options)
     for (index, problem, _, _), outcome in zip(members, solved, strict=True):
       try:
         if outcome is None: results[index] = problem.solve(tv)

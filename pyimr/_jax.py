@@ -144,9 +144,10 @@ def _cached(key, build):
   _COMPILED[key] = _COMPILED.pop(key)
   return hit
 
-def integrate_jax(rhs, times, initial, *, args, rtol, atol, failure, label="", max_step=None, cache_key=None, config=None, groups=None) -> Any:
+def integrate_jax(rhs, times, initial, *, args, rtol, atol, failure, label="", max_step=None, cache_key=None, config=None, groups=None, begin=None) -> Any:
   """Run `rhs` through diffrax, returning `(states, stats)`.
 
+  `initial` holds at `begin`, or at the first of `times` when that is not given.
   With `groups`, one `p` per member, `initial` is stacked and the return is a list of those pairs.
   """
   jax, jnp, diffrax = _jax()
@@ -173,7 +174,7 @@ def integrate_jax(rhs, times, initial, *, args, rtol, atol, failure, label="", m
   medium = args.mt
 
   def program(chosen):
-    def solve(grid, start, values):
+    def solve(grid, start, values, begin):
       merged = {**values, **static}
       # `medium`'s wall weights are built FROM p, so they have to be rebuilt for the
       # traced values rather than reused from preparation.
@@ -193,12 +194,12 @@ def integrate_jax(rhs, times, initial, *, args, rtol, atol, failure, label="", m
       event = diffrax.Event(conditions) if conditions else None
       return diffrax.diffeqsolve(
         diffrax.ODETerm(lambda t, y, _a: jnp.asarray(rhs(t, y, *inner, xp=jnp))), chosen,
-        t0=grid[0], t1=grid[-1], dt0=None, y0=start,
+        t0=begin, t1=grid[-1], dt0=None, y0=start,
         stepsize_controller=_stall_controller()(rtol=rtol, atol=atol, dtmax=max_step),
         saveat=diffrax.SaveAt(subs=(diffrax.SubSaveAt(ts=grid), diffrax.SubSaveAt(t1=True))), max_steps=budget, throw=False, event=event,
       )
 
-    return jax.jit(solve if groups is None else jax.vmap(solve, in_axes=(None, 0, 0)))
+    return jax.jit(solve if groups is None else jax.vmap(solve, in_axes=(None, 0, 0, None)))
 
   def read(solution, args, elapsed, name):
     """`(states, stats, exhausted)` of one solve, which may be one member of a batch."""
@@ -231,10 +232,12 @@ def integrate_jax(rhs, times, initial, *, args, rtol, atol, failure, label="", m
     )
     return states, stats, exhausted
 
+  begin_value = np.asarray(times[0] if begin is None else begin, dtype=float)
+
   if groups is not None:
     assert cache_key is not None
     stacked = {name: np.array([p[name] for p in groups], dtype=float) for name in dynamic}
-    inputs = np.asarray(times, dtype=float), np.asarray(initial, dtype=float), stacked
+    inputs = np.asarray(times, dtype=float), np.asarray(initial, dtype=float), stacked, begin_value
 
     def run_members(chosen, name):
       started = perf_counter()
@@ -259,7 +262,7 @@ def integrate_jax(rhs, times, initial, *, args, rtol, atol, failure, label="", m
     compiled = _cached(key, lambda: program(chosen)) if key is not None else program(chosen)
     started = perf_counter()
     try:
-      solution = compiled(grid_values, start_values, dynamic_values)
+      solution = compiled(grid_values, start_values, dynamic_values, begin_value)
     except Exception as error:  # noqa: BLE001 - any solver failure is one failure
       elapsed = perf_counter() - started
       stats = SolverStats(backend=f"jax-{name}{label}", success=False, message=str(error), nfev=0, njev=0, nlu=0, elapsed_s=elapsed)
@@ -494,7 +497,8 @@ def sensitivities_jax(problem, times, paths, at=None, values_only=False):
     grid = grid_s / p["t0"]
     solution = diffrax.diffeqsolve(
       diffrax.ODETerm(lambda t, y, _a: jnp.asarray(_rhs(t, y, *args, xp=jnp))), _solver_for(config, diffrax)[0],
-      t0=grid[0], t1=grid[-1], dt0=None, y0=start,
+      # the traced state is the configured one, which holds at t = 0 whatever is asked for first
+      t0=0.0 * grid[0], t1=grid[-1], dt0=None, y0=start,
       stepsize_controller=_stall_controller()(rtol=config.rtol, atol=config.atol),
       saveat=diffrax.SaveAt(ts=grid), max_steps=config.max_steps, adjoint=diffrax.ForwardMode(),
     )

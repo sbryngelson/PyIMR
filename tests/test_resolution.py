@@ -372,3 +372,47 @@ def test_multiple_fields_must_all_meet_the_target():
                            nt_ladder=ladder, rtol_ladder=tolerances)
   assert both.rtol < radius.rtol
   assert both.Nt >= radius.Nt
+
+
+@pytest.mark.parametrize("field", ["vapor_mass_fraction", ("radius_ratio", "medium_temperature_k")])
+def test_an_absent_field_is_refused(field):
+  """`None` became NaN, which compared as no error: Nt=5, rtol=1e-3 and `achieved=0.0` for any target."""
+  from pyimr.resolution import choose_resolution
+
+  with pytest.raises(ValueError, match="does not produce"):
+    choose_resolution(_config(), _TIMES, 1e-6, field=field, nt_ladder=(5, 7))
+
+
+def test_a_non_finite_deviation_misses_every_target():
+  from pyimr.resolution import _deviation
+
+  assert _deviation({"radius_ratio": np.array([np.nan, 1.0])}, {"radius_ratio": np.ones(2)}) == np.inf
+
+
+@pytest.mark.parametrize("fails, kept", [
+  (lambda config: config.rtol >= 1e-4, lambda chosen: chosen.rtol <= 1e-6),
+  (lambda config: config.Nt <= 7, lambda chosen: chosen.Nt > 7),
+  (lambda config: config.thermal == "fd", lambda chosen: chosen.thermal == "spectral"),
+])
+def test_a_setting_that_fails_to_solve_misses_the_target(monkeypatch, fails, kept):
+  """A collapse can stall at a loose tolerance or a coarse grid. That rules the setting out, not the search."""
+  import pyimr.resolution as module
+
+  real = module.simulate
+
+  def simulate(times, config):
+    if fails(config): raise pyimr.SimulationError("the solve cannot advance")
+    return real(times, config)
+
+  monkeypatch.setattr(module, "simulate", simulate)
+  assert kept(module.choose_resolution(_config(), _TIMES, 1e-2, nt_ladder=(5, 7, 9, 13)))
+
+
+def test_a_reference_that_fails_to_solve_still_raises(monkeypatch):
+  import pyimr.resolution as module
+
+  def simulate(times, config): raise pyimr.SimulationError("the solve cannot advance")
+
+  monkeypatch.setattr(module, "simulate", simulate)
+  with pytest.raises(pyimr.SimulationError):
+    module.choose_resolution(_config(), _TIMES, 1e-2, nt_ladder=(5, 7))

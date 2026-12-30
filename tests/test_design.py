@@ -293,3 +293,22 @@ def test_batching_refuses_to_pretend_it_can_count_failures():
   )
   with pytest.raises(ValueError, match="cannot honour max_failure_fraction"):
     imr_design.design_information(inference, draws=4, seed=0, batched=True, max_failure_fraction=0.5)
+
+
+def test_the_time_gradient_refuses_correlated_noise():
+  """Moving one time then changes the noise covariance too, and the formula holds it fixed."""
+  config = pyimr.SimulationConfig(R0, REQ, pyimr.NeoHookeanKelvinVoigt(2500.0, 0.1))
+  observation = pyimr.inference.FieldObservation("radius_m", _TIMES, np.full(_TIMES.size, R0), _NOISE, correlation_time_s=2e-6)
+  with pytest.raises(NotImplementedError, match="correlated"):
+    imr_design.information_time_gradient(imr_design.DesignInference(config, observation, _PARAMETERS), draws=1)
+
+
+def test_the_two_gains_agree_once_the_information_is_standardised(design):
+  """`design_information` is in the unit box and `expected_gain` wants a unit prior; usage.md joins them by this factor."""
+  from pyimr.gain import Question, expected_gain
+
+  information = imr_design.design_information(design, draws=1)[0][0]
+  every = [Question("all", tuple(range(design.size)))]
+  scored = imr_design.expected_information_gain(design, draws=1).expected_information_gain
+  assert expected_gain(imr_design.UNIFORM_VARIANCE * information, every).total == pytest.approx(scored, rel=1e-10)
+  assert expected_gain(information, every).total > scored + 1.0

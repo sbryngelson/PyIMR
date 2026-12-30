@@ -42,6 +42,18 @@ def _checked_matrices(matrices):
 
 def _averaged(stack, weights): return np.tensordot(weights, stack, axes=(0, 0))
 
+def _roundoff(information):
+  """Error that inverting `information` leaves in `tr[M^-1 M(x)]`; `inf` if it is singular to working precision.
+
+  Measured on a unit diagonal, because parameters in very different units are not confounded.
+  """
+  size = information.shape[0]
+  scale = np.sqrt(np.maximum(np.diag(information), 0.0))
+  if not np.all(scale > 0.0): return np.inf
+  values = np.linalg.eigvalsh(information / np.outer(scale, scale))
+  unit = size * np.finfo(float).eps * float(values[-1])
+  return np.inf if values[0] <= 2.0 * unit else unit / float(values[0])
+
 def _value(stack, weights, utility, blend):
   """The compound criterion: `log det` of the averaged information, blended with a utility."""
   linear = 0.0 if utility is None else float(weights @ utility)
@@ -146,7 +158,7 @@ def optimal_measure(matrices, *, criterion=None, utility=None, blend=0.0, iterat
   # A general criterion is not required to be finite only where the information is invertible
   # -- that is the point of the gain criteria, which score a rank-deficient design rather than
   # refusing it -- so this premise belongs to `log det` alone.
-  if criterion is None and blend < 1.0 and not np.isfinite(_value(stack, share, None, 0.0)):
+  if criterion is None and blend < 1.0 and not np.isfinite(_roundoff(_averaged(stack, share))):
     raise ValueError("the candidates cannot jointly determine every parameter: their averaged information is singular")
 
   vector = None if utility is None else finite_array("utility", utility, shape=(count,))
@@ -201,6 +213,8 @@ def optimal_measure(matrices, *, criterion=None, utility=None, blend=0.0, iterat
   cleaned = cleaned / cleaned.sum()
   # pruning perturbs the measure, so the reported gap must be the one the answer actually has
   final = float(np.max(_sensitivity(stack, cleaned, vector, blend, criterion)))
+  # and it is a bound only if it allows for the error in the inverse it came from
+  if criterion is None and blend < 1.0: final += (1.0 - blend) * _roundoff(_averaged(stack, cleaned))
   value = criterion(_averaged(stack, cleaned))[0] if criterion is not None else _value(stack, cleaned, utility, blend)
   return MeasureResult(weights=cleaned, support=np.flatnonzero(keep), value=value,
                        gap=final, iterations=step)
@@ -255,6 +269,7 @@ def apportion(weights, runs, matrices=None, *, criterion=None, utility=None, ble
   share = finite_array("weights", weights, non_negative=True, shape=("candidates",))
   if share.sum() <= 0.0: raise ValueError("weights must not be all zero")
   share = share / share.sum()
+  promised = share          # `replicates` may drop settings from `share`; the efficiency is against what was asked for
   runs = positive_integer("runs", runs)
   replicates = positive_integer("replicates", replicates)
   support = np.flatnonzero(share > _FLOOR)
@@ -270,8 +285,8 @@ def apportion(weights, runs, matrices=None, *, criterion=None, utility=None, ble
       share = np.where(np.isin(np.arange(share.size), support), share, 0.0)
       share = share / share.sum()
 
-  # how far each candidate sits above (>1) or below (<1) the share it was promised: the
-  # apportionment rule moves a run from the largest of these to the smallest
+  # how far each candidate sits above (>1) or below (<1) the share it was promised: a run is added
+  # where this is smallest, and taken where it would still be largest afterwards
   def ratio(counts, where): return counts[where] / (runs * share[where])
 
   best = None
@@ -285,7 +300,7 @@ def apportion(weights, runs, matrices=None, *, criterion=None, utility=None, ble
       if excess > 0:
         movable = support[counts[support] > replicates]
         if movable.size == 0: break
-        counts[movable[np.argmax(ratio(counts, movable))]] -= 1
+        counts[movable[np.argmax(ratio(counts - 1, movable))]] -= 1
         excess -= 1
       else:
         counts[support[np.argmin(ratio(counts, support))]] += 1
@@ -301,13 +316,13 @@ def apportion(weights, runs, matrices=None, *, criterion=None, utility=None, ble
     stack = _checked_matrices(matrices)
     if stack.shape[0] != share.size: raise ValueError("matrices and weights disagree in length")
     if criterion is not None:
-      exact, ideal = criterion(_averaged(stack, counts / runs))[0], criterion(_averaged(stack, share))[0]
+      exact, ideal = criterion(_averaged(stack, counts / runs))[0], criterion(_averaged(stack, promised))[0]
       if np.isfinite(exact) and np.isfinite(ideal): efficiency = float(np.exp(exact - ideal))
     else:
       # `log det` differences exponentiate to a determinant ratio and the p-th root makes it
       # per parameter. This is the ESTIMATION half only, whatever `utility` and `blend` were.
       exact = _value(stack, counts / runs, None, 0.0)
-      ideal = _value(stack, share, None, 0.0)
+      ideal = _value(stack, promised, None, 0.0)
       if np.isfinite(exact) and np.isfinite(ideal):
         efficiency = float(np.exp((exact - ideal) / stack.shape[1]))
   return ExactDesign(counts=counts, support=support, efficiency=efficiency, runs=runs)
@@ -449,16 +464,23 @@ def separability(jacobian, differences, *, weights=None):
   # zero pivot: OpenBLAS on x86 happened to produce one, Accelerate on arm64 produced 1e-14
   # and a variance of 2.8e14 where the promise is `inf`. The null space is found at
   # `matrix_rank`'s tolerance instead, and a coordinate with a component in it is unidentified.
+  # Each column is scaled to unit length first, so that a small one is not mistaken for a dependent one.
   gram = _augmented_gram(material, columns, amplitude)
+  scale = np.sqrt(np.diag(gram))
+  scale = np.where(scale > 0.0, scale, 1.0)
+  gram = gram / np.outer(scale, scale)
   values, vectors = np.linalg.eigh(gram)
   tolerance = values.max() * gram.shape[0] * np.finfo(float).eps
   kept = values > tolerance
   null = vectors[count:, ~kept]
   unidentified = np.linalg.norm(null, axis=1) > np.sqrt(np.finfo(float).eps)
   pseudo = (vectors[:, kept] / values[kept]) @ vectors[:, kept].T
-  variance = np.where(unidentified, np.inf, np.diag(pseudo)[count:])
+  variance = np.where(unidentified, np.inf, np.diag(pseudo)[count:] / scale[count:]**2)
 
-  basis, _ = np.linalg.qr(material)
+  # the span of the material, by rank: QR of a rank-deficient matrix returns extra columns outside it
+  size = np.linalg.norm(material, axis=0)
+  left, strength, _ = np.linalg.svd(material / np.where(size > 0.0, size, 1.0), full_matrices=False)
+  basis = left[:, strength > strength.max(initial=0.0) * max(material.shape) * np.finfo(float).eps]
   absorbed = np.empty(rivals)
   for index, row in enumerate(columns):
     size = np.linalg.norm(row)
@@ -550,16 +572,17 @@ def constrained_measure(matrices, settings, *, floor=None, criterion=None, itera
                          tolerance=tolerance, prune=prune)
   weights = spare * held.weights
   weights[chosen] += share
+  gap = held.gap if criterion is not None else held.gap + _roundoff(_averaged(stack, weights))
   measure = MeasureResult(weights=weights, support=np.flatnonzero(weights > 0.0),
-                          value=held.value, gap=held.gap, iterations=held.iterations)
+                          value=held.value, gap=gap, iterations=held.iterations)
   lost = float(free.value - held.value)
   return ConstrainedMeasure(
     measure=measure, settings=int(measure.support.size), nats_lost=lost,
-    certified_under_floor=bool(held.certified),
+    certified_under_floor=measure.certified,
     summary=(f"{measure.support.size} settings, each at least {share:.3g} of the batch; "
              f"{lost:.3f} of the criterion given up to get there, "
-             + (f"certified under the floor at gap {held.gap:.1e}" if held.certified else
-                f"NOT certified -- the search stopped at gap {held.gap:.1e}")),
+             + (f"certified under the floor at gap {gap:.1e}" if measure.certified else
+                f"NOT certified -- the search stopped at gap {gap:.1e}")),
   )
 
 

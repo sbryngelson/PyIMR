@@ -424,12 +424,19 @@ certifies it, and it is finite when `M` is singular, so a design that cannot
 determine every parameter scores low rather than `-inf`.
 
 ```python
+from pyimr.design import UNIFORM_VARIANCE
 from pyimr.gain import Question, expected_gain, gain_criterion
 
+standardised = UNIFORM_VARIANCE * np.array(matrices)         # unit-box parameters -> unit prior variance
 questions = [Question("modulus", (0,)), Question("viscosity", (1,), weight=0.5)]
-expected_gain(matrices[0], questions).per_question           # nats, unweighted
-measure = optimal_measure(np.array(matrices), criterion=gain_criterion(questions))
+expected_gain(standardised[0], questions).per_question       # nats, unweighted
+measure = optimal_measure(standardised, criterion=gain_criterion(questions))
 ```
+
+The scaling matters. `design_information` works in the unit box, where a uniform
+prior has variance 1/12. Without it every question about one parameter reads up
+to `(1/2) log 12 = 1.24` nats too high. `optimal_measure` on `log det` alone does
+not need it, since the scale only adds a constant.
 
 Nats say how much a batch teaches, not whether it settles anything.
 `runs_to_settle` inverts the Gaussian-linear Bayes factor distribution to say

@@ -13,6 +13,7 @@ from typing import Any
 
 import numpy as np
 
+from ._config import SimulationError
 from ._solver import simulate
 
 __all__ = ["NT_LADDER", "RTOL_LADDER", "Resolution", "choose_resolution"]
@@ -48,6 +49,8 @@ def _at(config, thermal, nt, rtol, atol):
 
 def _solve(config, times, fields):
   result = simulate(times, config)
+  absent = [name for name in fields if getattr(result, name) is None]
+  if absent: raise ValueError(f"this configuration does not produce {', '.join(absent)}, so there is nothing to converge")
   return {name: np.asarray(getattr(result, name), dtype=float) for name in fields}
 
 
@@ -62,8 +65,18 @@ def _deviation(candidate, reference):
   worst = 0.0
   for name, truth in reference.items():
     scale = float(np.max(np.abs(truth))) or 1.0
-    worst = max(worst, float(np.max(np.abs(candidate[name] - truth))) / scale)
+    error = float(np.max(np.abs(candidate[name] - truth))) / scale
+    worst = max(worst, error if np.isfinite(error) else np.inf)     # `max` discards a NaN, which would read as no error
   return worst
+
+
+def _misses(config, times, fields, target, reference):
+  """Whether this setting misses `target`. One that cannot be integrated does."""
+  try:
+    values = _solve(config, times, fields)
+  except SimulationError:
+    return True
+  return _deviation(values, reference) > target
 
 
 def _reference(config, times, fields, target, nt_ladder):
@@ -92,7 +105,7 @@ def _smallest_adequate(config, times, fields, target, reference, thermal, nt_lad
 
   def misses(index):
     candidate = _at(config, thermal, nt_ladder[index], _REFERENCE_RTOL, _REFERENCE_ATOL)
-    return _deviation(_solve(candidate, times, fields), reference) > target
+    return _misses(candidate, times, fields, target, reference)
 
   if misses(high):
     return None
@@ -131,7 +144,7 @@ def _loosest_tolerance(config, times, fields, target, reference, thermal, nt, rt
   chosen = None
   for rtol in rtol_ladder:
     candidate = _at(config, thermal, nt, rtol, rtol * 1e-2)
-    if _deviation(_solve(candidate, times, fields), reference) > target: break
+    if _misses(candidate, times, fields, target, reference): break
     chosen = rtol
 
   if chosen is None:

@@ -255,6 +255,7 @@ def apportion(weights, runs, matrices=None, *, criterion=None, utility=None, ble
   share = finite_array("weights", weights, non_negative=True, shape=("candidates",))
   if share.sum() <= 0.0: raise ValueError("weights must not be all zero")
   share = share / share.sum()
+  promised = share          # `replicates` may drop settings from `share`; the efficiency is against what was asked for
   runs = positive_integer("runs", runs)
   replicates = positive_integer("replicates", replicates)
   support = np.flatnonzero(share > _FLOOR)
@@ -301,13 +302,13 @@ def apportion(weights, runs, matrices=None, *, criterion=None, utility=None, ble
     stack = _checked_matrices(matrices)
     if stack.shape[0] != share.size: raise ValueError("matrices and weights disagree in length")
     if criterion is not None:
-      exact, ideal = criterion(_averaged(stack, counts / runs))[0], criterion(_averaged(stack, share))[0]
+      exact, ideal = criterion(_averaged(stack, counts / runs))[0], criterion(_averaged(stack, promised))[0]
       if np.isfinite(exact) and np.isfinite(ideal): efficiency = float(np.exp(exact - ideal))
     else:
       # `log det` differences exponentiate to a determinant ratio and the p-th root makes it
       # per parameter. This is the ESTIMATION half only, whatever `utility` and `blend` were.
       exact = _value(stack, counts / runs, None, 0.0)
-      ideal = _value(stack, share, None, 0.0)
+      ideal = _value(stack, promised, None, 0.0)
       if np.isfinite(exact) and np.isfinite(ideal):
         efficiency = float(np.exp((exact - ideal) / stack.shape[1]))
   return ExactDesign(counts=counts, support=support, efficiency=efficiency, runs=runs)

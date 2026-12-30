@@ -115,3 +115,15 @@ def test_it_beats_naive_rounding_where_they_differ():
   got = apportion(weights, 4)
   assert np.all(got.counts >= 1) and int(got.counts.sum()) == 4
 
+
+def test_an_allocation_that_drops_settings_pays_for_them():
+  """The efficiency is against the measure passed in, so losing settings to `replicates` is part of the cost."""
+  grid = np.linspace(-1.0, 1.0, 21)
+  matrices = np.einsum("ij,ik->ijk", *[np.stack([grid**k for k in range(3)], axis=1)] * 2)
+  weights = np.zeros(21)
+  weights[[0, 5, 10, 20]] = [0.2, 0.35, 0.25, 0.2]
+  got = apportion(weights, 6, matrices, replicates=2)
+  assert sorted(got.table) == [(0, 2), (5, 2), (10, 2)]
+  exact, ideal = (np.linalg.det(np.tensordot(w, matrices, axes=(0, 0))) for w in (got.counts / 6, weights))
+  assert got.efficiency == pytest.approx((exact / ideal) ** (1.0 / 3.0), rel=1e-9)
+  assert got.efficiency < 0.5

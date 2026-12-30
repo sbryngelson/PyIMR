@@ -45,6 +45,11 @@ _WORK = {
   "neo-Hookean Kelvin-Voigt": pyimr.NeoHookeanKelvinVoigt(*_KV),
   "quadratic Kelvin-Voigt": pyimr.QuadraticKelvinVoigt(*_KV, stiffening=0.4),
   "Zener": pyimr.Zener(*_FAST),
+  "quadratic Zener": pyimr.QuadraticZener(*_FAST, stiffening=0.4),
+  "cubic Zener": pyimr.CubicZener(*_FAST, stiffening=0.4, cubic=0.05),
+  "two-mode Zener": pyimr.TwoModeQuadraticZener(*_FAST, stiffening=0.4, second_relaxation_time_s=2e-9, second_share=0.3),
+  "Carreau Zener": pyimr.CarreauZener(*_FAST, stiffening=0.4, thinning_time_s=1e-6, power_index=0.5),
+  "relaxing Gent": pyimr.RelaxingMaterial(pyimr.Gent(2500.0, 250.0), *_FAST[1:]),
   "instantaneous": pyimr.InstantaneousMaterial(pyimr.Gent(2500.0, 250.0), pyimr.Newtonian(0.1)),
 }
 

@@ -120,6 +120,9 @@ def expected_gain(information, questions):
   """
   matrix = finite_array("information", information, shape=("d", "d"))
   bank = _checked_questions(questions, matrix.shape[0])
+  names = [q.name for q in bank]
+  repeated = sorted({name for name in names if names.count(name) > 1})
+  if repeated: raise ValueError(f"questions share the name {', '.join(map(repr, repeated))}; the report is keyed by name")
   per = {q.name: _one_question(matrix, q.coordinates)[0] for q in bank}
   total = float(sum(q.weight * per[q.name] for q in bank))
   return QuestionGain(total=total, per_question=per)

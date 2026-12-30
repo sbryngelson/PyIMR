@@ -242,3 +242,9 @@ def test_a_coordinate_the_data_never_sees_needs_infinite_runs():
 def test_impossible_settling_questions_are_refused(call, message, rng):
   with pytest.raises(ValueError, match=message):
     runs_to_settle(information(20, 5, rng), **{"coordinate": 4} | call)
+
+
+def test_questions_that_share_a_name_are_refused():
+  """The report is keyed by name, so the second question replaced the first and was counted twice."""
+  with pytest.raises(ValueError, match="share the name"):
+    expected_gain(np.diag([1.0, 100.0]), [Question("m", (0,)), Question("m", (1,))])

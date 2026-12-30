@@ -100,7 +100,7 @@ def test_unshipped_scripts_exist():
 
 def test_documentation_links_resolve():
   """Splitting the README into `docs/` pages (#30) turned prose cross-references"""
-  pages = [_ROOT / "README.md", *sorted((_ROOT / "docs").glob("*.md"))]
+  pages = [_ROOT / "README.md", _ROOT / "CONTRIBUTING.md", *sorted((_ROOT / "docs").glob("*.md"))]
   broken = [
     (page.name, target)
     for page in pages

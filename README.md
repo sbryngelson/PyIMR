@@ -128,6 +128,8 @@ visible.
 API reference: `pip install 'PyIMR[docs]'`, then `python tools/api_docs.py`
 (every public module; `python -m pdoc pyimr` alone stops at the package page).
 
+To work on PyIMR itself, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Citation
 
 If you use PyIMR, please cite it via [CITATION.cff](CITATION.cff), along with:

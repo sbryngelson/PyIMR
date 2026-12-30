@@ -82,3 +82,21 @@ def test_a_single_point_is_still_a_batch():
 def test_a_malformed_sweep_is_refused(paths, values, message):
   with pytest.raises(ValueError, match=message):
     _problem().solve_sweep(_TIMES, paths, values)
+
+
+@pytest.mark.parametrize("thermal", [{}, {"bubtherm": 1, "Nt": 7}], ids=["polytropic", "bubtherm"])
+def test_a_configured_internal_pressure_reaches_the_sweep_and_the_sensitivities(thermal):
+  """The traced path rebuilt the gas pressure from `Req` and dropped `initial.internal_pressure_pa`."""
+  def problem(pressure):
+    return _problem(initial=pyimr.InitialState(internal_pressure_pa=pressure), **thermal)
+
+  path, base, step = "initial.internal_pressure_pa", 2e4, 20.0
+  sweep = problem(base).solve_sweep(_TIMES, [path], [[base], [1.5 * base]])
+  for row, pressure in enumerate((base, 1.5 * base)):
+    alone = problem(pressure).solve(_TIMES)
+    np.testing.assert_allclose(sweep.radius_ratio[row], alone.radius_ratio, atol=1e-9)
+    np.testing.assert_allclose(sweep.internal_pressure_pa[row], alone.internal_pressure_pa, rtol=1e-7)
+
+  tangent = problem(base).solve_with_sensitivities(_TIMES, [path]).radius_ratio[:, 0]
+  difference = (problem(base + step).solve(_TIMES).radius_ratio - problem(base - step).solve(_TIMES).radius_ratio) / (2 * step)
+  assert np.abs(tangent - difference).max() < 1e-4 * np.abs(difference).max()

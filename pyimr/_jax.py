@@ -457,6 +457,7 @@ def sensitivities_jax(problem, times, paths, at=None, values_only=False):
       scalars["TW"], scalars["DT"], scalars["mn"], config.wave_type, config.bubtherm, config.masstrans, physics,
       xp=jnp, scales=scales,
     )
+    if initial.internal_pressure_pa is not None: p["Pb"] = initial.internal_pressure_pa / p["P8"]  # as `prepare` does
     collapse = collapse_value
     if collapse_jacobian is not None:
       collapse = jnp.asarray(collapse_value) + collapse_jacobian @ (traced - jnp.asarray(traced_base))

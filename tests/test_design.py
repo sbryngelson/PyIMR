@@ -206,6 +206,34 @@ def test_the_time_gradient_matches_a_central_difference(index, measured):
   assert error < 1e-5
 
 
+@pytest.mark.parametrize("field", ["radius_m", "radius_ratio"])
+def test_the_jacobian_rate_is_right_when_the_maximum_radius_is_inferred(field, measured):
+  """`R/R0` depends on `R0` twice. The rate used the configured R0, not the one at this point,
+  and left out the `-V/R0^2` term, which put every column 1 to 2% off."""
+  config = pyimr.SimulationConfig(R0, REQ, pyimr.NeoHookeanKelvinVoigt(2500.0, 0.1), rtol=1e-9, atol=1e-11)
+  parameters = (pyimr.inference.InferenceParameter("R0", 0.8 * R0, 1.1 * R0), *_PARAMETERS)
+  unit, times, step = np.array([0.3, 0.4, 0.6]), np.linspace(2e-6, 3e-5, 25), 1e-10
+
+  def build(shift):
+    grid = np.concatenate([[0.0], times + shift])
+    observation = pyimr.inference.FieldObservation(field, grid, np.zeros(grid.size), 1.0)
+    return imr_design.DesignInference(config, observation, parameters)
+
+  rate = build(0.0).jacobian_time_derivative(unit)[1:]
+  difference = ((build(step).jacobian(unit) - build(-step).jacobian(unit)) / (2.0 * step))[1:]
+  error = np.max(np.abs(rate - difference), axis=0) / np.max(np.abs(difference), axis=0)
+  measured(f"dJ/dt with R0 free, {field}", np.array2string(error, precision=1))
+  assert np.all(error < 1e-4)
+
+
+def test_a_time_gradient_with_correlated_noise_refuses():
+  """It returned 131 against a central difference of 2.7, and 3609 against 140."""
+  config = pyimr.SimulationConfig(R0, REQ, pyimr.NeoHookeanKelvinVoigt(2500.0, 0.1))
+  linked = pyimr.inference.FieldObservation("radius_m", _TIMES, np.full(_TIMES.size, R0), _NOISE, correlation_time_s=3e-6)
+  with pytest.raises(NotImplementedError, match="correlated noise"):
+    imr_design.information_time_gradient(imr_design.DesignInference(config, linked, _PARAMETERS), draws=1)
+
+
 def test_a_field_without_a_time_derivative_refuses(measured):
   """`dP/dt` would mean differentiating the right-hand side, which is a larger"""
   config = pyimr.SimulationConfig(R0, REQ, pyimr.NeoHookeanKelvinVoigt(2500.0, 0.1))

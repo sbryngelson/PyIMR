@@ -447,7 +447,7 @@ def solve_grid(candidate, solve, *, count, bounds=None):
   """Evaluate a candidate over its grid. `solve(material, config)` returns `(radius, stress)`.
 
   Every point must solve. A sweep whose points can fail wants its own loop, marking the
-  failures so they can be dropped from the prior -- `examples/windowed_selection.py`.
+  failures so they can be dropped from the prior -- `examples/measured_selection.py`.
   """
   points, normalized = parameter_grid(candidate.axes, count, bounds)
   solved = [evaluate_at(candidate, solve, dict(zip(candidate.axes, row))) for row in points]

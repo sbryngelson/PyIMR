@@ -189,15 +189,21 @@ favours the flexible ones. `pyimr.selection` scores them by evidence instead:
 ```python
 from pyimr.selection import STANDARD_MODELS, compare, log_evidence, redundancy_over_grid, solve_grid
 
+models = {name: STANDARD_MODELS[name] for name in ("newtonian", "NH", "NHKV", "qNH", "linmax", "qKV", "SLS")}
 evidences = {}
-for candidate in STANDARD_MODELS.values():
+for candidate in models.values():
     points, normalized, radii, stresses = solve_grid(candidate, solve, count=12)
-    redundancies = redundancy_over_grid(candidate, STANDARD_MODELS, points, stresses, solve)
+    redundancies = redundancy_over_grid(candidate, models, points, stresses, solve)
     evidences[candidate.name], _ = log_evidence(
         radii, normalized, redundancies, observed, deviations, dimension=candidate.dimension
     )
 posterior = compare(evidences)
 ```
+
+`solve_grid` needs every point to integrate. These seven do in `examples/model_selection.py`, but
+not everywhere: the stiffest `SLS` points can run out of steps under Keller-Miksis. Others fail in
+their default box on any real collapse, as Gent does by locking up. Then take the bounds from
+`bounds_for_invariant` and drop the points that fail, as `examples/measured_selection.py` does.
 
 `pyimr.noise` supplies the strain-rate weighting and the marginalized noise
 scale; `pyimr.prior` the redundancy and Occam penalties. Use ONE grid `count`

@@ -381,3 +381,26 @@ def test_the_parallel_batch_matches_the_serial_one(prepared_inference):
     abs(a.log_likelihood - b.log_likelihood) / abs(a.log_likelihood) for a, b in zip(serial, parallel, strict=True)
   )
   assert worst < 1e-11, f"parallel batch disagrees with the serial one by {worst:.3e} relative"
+
+
+def test_collapse_features_sees_an_extremum_whose_samples_tie(measured):
+  """A camera reads whole pixels, so the frames at a turning point often agree exactly. Such extrema were skipped."""
+  times = np.linspace(0.0, 120e-6, 121)
+  config = pyimr.SimulationConfig(R0=225e-6, Req=37.5e-6, material=NHKV, dynamics="keller-miksis")
+  radius = pyimr.simulate(times, config).radius_m
+  pixel = 2e-6
+  collapses, peaks, _ = data.collapse_features(times, radius)
+  seen, heights, _ = data.collapse_features(times, np.round(radius / pixel) * pixel)
+  measured("collapse features on 2 um pixels", f"{len(heights)} peaks, first {heights[0] * 1e6:.1f} against {peaks[0] * 1e6:.1f} um")
+  assert abs(heights[0] - peaks[0]) < pixel and np.all(np.abs(seen[:2] - collapses[:2]) < 1e-6)
+
+  tied = np.array([4.0, 1.0, 0.0, 0.0, 1.0, 4.0]) + 50.0
+  np.testing.assert_allclose(data.collapse_features(np.arange(6.0), tied)[0], [2.5])
+
+
+def test_collapse_features_refines_on_uneven_samples():
+  """Three points fix a parabola at any spacing; the vertex formula had assumed equal ones."""
+  times = np.array([0.0, 1.0, 2.0, 2.5, 4.0, 5.0])
+  np.testing.assert_allclose(data.collapse_features(times, 50.0 + (times - 2.2) ** 2)[0], [2.2], rtol=1e-12)
+  _, peaks, at = data.collapse_features(times, 50.0 - (times - 2.2) ** 2)
+  np.testing.assert_allclose([at[0], peaks[0]], [2.2, 50.0], rtol=1e-12)

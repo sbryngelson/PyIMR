@@ -43,6 +43,7 @@ __all__ = [
   "_distributed_stress_integral",
   "_elastic_integrand",
   "_instantaneous_stress",
+  "_law_from_groups",
   "_powell_eyring_terms",
   "_stress",
   "_viscosity_and_tangent",
@@ -178,16 +179,19 @@ def _viscosity_and_tangent(model, shear_rate, *, xp=np):
       raise _MaterialDomainError("generalized viscosity became invalid")
   return viscosity, tangent
 
+def _law_from_groups(law, p, prefix):
+  """`law` carrying the numbers in `p`, which every reader of a law's fields must use.
+
+  The laws' parameters arrive through `p` so the program can be keyed by law type; reading
+  the material's own fields instead bakes in those of whichever material compiled it.
+  `law_values` returning None means the law cannot be carried that way (Ogden), and it
+  keeps its baked-in values and its content key.
+  """
+  if law is None or law_values(law) is None: return law
+  return law_with_values(law, [p[f"{prefix}{i}"] for i in range(LAW_WIDTH)])
+
 def _instantaneous_stress(material, prepared, p, R, Rd, need_rate, *, xp=np):
-  # The laws' parameters arrive through `p` so the program can be keyed by law type; the
-  # dispatch below still reads `model.field`, off a clone carrying the traced values.
-  # `law_values` returning None means the law cannot be carried that way (Ogden), and it
-  # keeps its baked-in values and its content key.
-  elastic, viscous = material.elastic, material.viscous
-  if elastic is not None and law_values(elastic) is not None:
-    elastic = law_with_values(elastic, [p[f"el{i}"] for i in range(LAW_WIDTH)])
-  if viscous is not None and law_values(viscous) is not None:
-    viscous = law_with_values(viscous, [p[f"vi{i}"] for i in range(LAW_WIDTH)])
+  elastic, viscous = _law_from_groups(material.elastic, p, "el"), _law_from_groups(material.viscous, p, "vi")
   stress_integral = 0.0
   explicit_rate = 0.0
   acceleration_coefficient = 0.0
@@ -288,9 +292,7 @@ def _stress(material, p, R, Rd, Z, instantaneous=None, need_rate=True, *, xp=np)
     if instantaneous is None:
       raise TypeError('RelaxingMaterial reached the stress without its quadrature; '
                       'the material was not prepared')
-    elastic = material.elastic
-    if law_values(elastic) is not None:
-      elastic = law_with_values(elastic, [p[f"el{i}"] for i in range(LAW_WIDTH)])
+    elastic = _law_from_groups(material.elastic, p, "el")
     wall_stretch = R / p["req"]
     half_interval = 0.5 * (wall_stretch - 1.0)
     nodes, quad_weights = instantaneous.interval_nodes, instantaneous.interval_weights

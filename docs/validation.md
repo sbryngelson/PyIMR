@@ -9,6 +9,8 @@ models. It also checks:
 - elastic and viscous reduction limits;
 - every constitutive law away from those limits, against its strain energy, flow
   curve, relaxation equation, history integral or tensor equation;
+- the heat a medium gains against the work of its own stress, integrated over the
+  liquid;
 - analytic stress-rate and acceleration tangents against centered finite
   differences;
 - Giesekus and linear PTT convergence to Oldroyd-B;

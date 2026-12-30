@@ -283,7 +283,11 @@ def initial_state_vector(config, layout, p, collapse_state, *, xp=np, initial=No
     state = at_set(state, layout.stress, xp.asarray(initial.stress_state))
   if not config.bubtherm: return state
   state = at_set(state, layout.pressure, p["Pb"])
-  vapor_fraction = p["kv0"] if initial.vapor_mass_fraction is None else initial.vapor_mass_fraction
+  vapor_fraction = initial.vapor_mass_fraction
+  # saturation at T8 under the pressure the bubble starts at, which a given internal pressure
+  # moves away from the one `kv0` was formed with
+  if vapor_fraction is None:
+    vapor_fraction = 1.0 / (1.0 + p["Rv_star"] / p["Rg_star"] * (p["Pb"] / p["Pv"] - 1.0)) if config.masstrans else 0.0
   if config.masstrans: state = at_set(state, layout.vapor_fraction, vapor_fraction)
   temperature_ratio = 1.0 if initial.bubble_temperature_k is None else initial.bubble_temperature_k / config.T8
   alpha, beta = mixture_kirchhoff(vapor_fraction, p, config.masstrans)

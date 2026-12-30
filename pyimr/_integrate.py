@@ -62,9 +62,10 @@ def integrate(rhs, times, initial, *, args, rtol, atol, failure, label="", max_s
   # so those keep a full content key.
   material = args.material
   if isinstance(material, THROUGH_GROUPS): material_key = type(material).__name__
-  elif isinstance(material, InstantaneousMaterial) and shares_one_program(material):
+  elif isinstance(material, InstantaneousMaterial) and shares_one_program(material) and not args.medtherm:
     # the laws' numbers travel in `p`; only their TYPES and the quadrature size, which
-    # sets array shapes, still have to key the program (#196)
+    # sets array shapes, still have to key the program (#196). Not with a heated medium:
+    # `_instantaneous_dissipation` reads the law's own fields, which are then baked in.
     material_key = (
       "InstantaneousMaterial", type(material.elastic).__name__, type(material.viscous).__name__,
       material.quadrature_points,

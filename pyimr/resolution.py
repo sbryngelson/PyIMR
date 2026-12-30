@@ -13,6 +13,7 @@ from typing import Any
 
 import numpy as np
 
+from ._config import SimulationError
 from ._solver import simulate
 
 __all__ = ["NT_LADDER", "RTOL_LADDER", "Resolution", "choose_resolution"]
@@ -69,6 +70,15 @@ def _deviation(candidate, reference):
   return worst
 
 
+def _misses(config, times, fields, target, reference):
+  """Whether this setting misses `target`. One that cannot be integrated does."""
+  try:
+    values = _solve(config, times, fields)
+  except SimulationError:
+    return True
+  return _deviation(values, reference) > target
+
+
 def _reference(config, times, fields, target, nt_ladder):
   """A converged solve, plus proof that it is converged.
 
@@ -95,7 +105,7 @@ def _smallest_adequate(config, times, fields, target, reference, thermal, nt_lad
 
   def misses(index):
     candidate = _at(config, thermal, nt_ladder[index], _REFERENCE_RTOL, _REFERENCE_ATOL)
-    return _deviation(_solve(candidate, times, fields), reference) > target
+    return _misses(candidate, times, fields, target, reference)
 
   if misses(high):
     return None
@@ -134,7 +144,7 @@ def _loosest_tolerance(config, times, fields, target, reference, thermal, nt, rt
   chosen = None
   for rtol in rtol_ladder:
     candidate = _at(config, thermal, nt, rtol, rtol * 1e-2)
-    if _deviation(_solve(candidate, times, fields), reference) > target: break
+    if _misses(candidate, times, fields, target, reference): break
     chosen = rtol
 
   if chosen is None:

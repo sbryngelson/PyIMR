@@ -256,7 +256,7 @@ def test_the_correlated_gradient_is_still_the_derivative(correlated, measured):
   unit = np.array([0.42, 0.37])
   evaluation, jacobian = linked.evaluate_with_jacobian(unit)
   analytic = -np.asarray(evaluation.residual) @ jacobian
-  step, difference = 1e-5, np.zeros(2)
+  step, difference = 5e-6, np.zeros(2)
   for index in range(2):
     offset = np.zeros(2)
     offset[index] = step

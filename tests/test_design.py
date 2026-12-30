@@ -195,7 +195,7 @@ def test_the_time_gradient_matches_a_central_difference(index, measured):
     return imr_design.expected_information_gain(imr_design.design_inference(config, grid, _NOISE, _PARAMETERS), draws=4).expected_information_gain
 
   analytic = imr_design.information_time_gradient(imr_design.design_inference(config, times, _NOISE, _PARAMETERS), draws=4)
-  step = 2e-9
+  step = 5e-10  # the mismatch is the difference's own truncation: it falls fourfold per halving
   ahead, behind = times.copy(), times.copy()
   ahead[index] += step
   behind[index] -= step

@@ -23,6 +23,11 @@ configurations also return gas and liquid temperature fields and, when enabled,
 vapor mass fraction. Materials with memory expose their internal stress state.
 Inactive fields are `None`.
 
+The bubble starts at `R0` at t = 0. `t` only says when to report it, so a record
+whose first frames are missing keeps its own times and need not include zero.
+`solve_from`, `solve_ensemble` and `state_tangents` take a state instead, and
+that state holds at the first time given.
+
 Unsupported option values and inconsistent thermal/mass-transfer combinations
 fail during configuration. Integration failures and material-domain violations
 raise `SimulationError`.

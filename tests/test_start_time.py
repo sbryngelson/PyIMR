@@ -17,7 +17,7 @@ _TIMES = np.linspace(0.0, 6e-5, 61)
 _SKIP = 10
 
 
-def _config(material=NHKV, **overrides):
+def _config(material: pyimr.MaterialModel = NHKV, **overrides):
   return pyimr.SimulationConfig(R0, REQ, material, **({"dynamics": "keller-miksis", "rtol": 1e-9, "atol": 1e-11} | overrides))
 
 

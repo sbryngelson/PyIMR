@@ -102,8 +102,10 @@ def bayesian_maximize(objective, bounds, *, evaluations=24, initial=6, seed=0, r
 
   def score(row):
     outcome = objective(_physical(row, box))
-    if isinstance(outcome, tuple): return float(outcome[0]), float(outcome[1])
-    return float(outcome), 0.0
+    value, error = (float(outcome[0]), float(outcome[1])) if isinstance(outcome, tuple) else (float(outcome), 0.0)
+    if not (np.isfinite(value) and np.isfinite(error) and error >= 0.0):
+      raise ValueError(f"objective must return a finite value and a finite, non-negative error; got {value} +/- {error} at {_physical(row, box)}")
+    return value, error
 
   scored = [score(row) for row in unit]
   values = np.array([item[0] for item in scored])

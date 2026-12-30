@@ -124,6 +124,8 @@ _COMPILED: dict = {}
 _COMPILED_LIMIT = 192
 
 def _content_key(value):
+  # a JAX array too: its `repr` rounds to eight digits, which would give two values one key
+  if hasattr(value, "__array__") and not isinstance(value, np.generic): value = np.asarray(value)
   if isinstance(value, np.ndarray):
     return ("array", value.shape, str(value.dtype), value.tobytes())
   if isinstance(value, (str, bytes, bool, int, float, type(None))): return value
@@ -396,9 +398,10 @@ PHYSICS_PATHS = tuple(f"physics.{name}" for name in _PHYSICS_FIELDS)
 INITIAL_PATHS = tuple(f"initial.{name}" for name in _INITIAL_FIELDS)
 
 def _traced_flow(problem, times, *, throw=True):
-  """`(jax, solve, grid)` for one prepared problem, where `solve(y0)` returns the saved states.
+  """`(jax, solve, grid)` for one prepared problem, where `solve(y0, grid)` returns the saved states.
 
   Shared by the tangent operator and the ensemble: both differ only in what they map over.
+  `grid` is an argument because the callers cache the compiled program by the number of times.
   """
   jax, jnp, diffrax = _jax()
   from ._rhs import _rhs, _rhs_args
@@ -407,13 +410,15 @@ def _traced_flow(problem, times, *, throw=True):
   p = problem.parameters
   args = _rhs_args(problem, p, medium=problem.medium)
   grid = jnp.asarray(np.asarray(times, dtype=float) / p["t0"])
+  max_step = None if config.max_step_s is None else config.max_step_s / p["t0"]
 
-  def solve(y0):
+  def solve(y0, grid):
     return diffrax.diffeqsolve(
       diffrax.ODETerm(lambda t, y, _a: jnp.asarray(_rhs(t, y, *args, xp=jnp))), _solver_for(config, diffrax)[0],
       t0=grid[0], t1=grid[-1], dt0=None, y0=y0,
-      stepsize_controller=_stall_controller()(rtol=config.rtol, atol=config.atol),
+      stepsize_controller=_stall_controller()(rtol=config.rtol, atol=config.atol, dtmax=max_step),
       saveat=diffrax.SaveAt(ts=grid), max_steps=config.max_steps, adjoint=diffrax.ForwardMode(), throw=throw,
+      event=_guard_event(config, p),
     )
 
   return jax, solve, grid
@@ -429,8 +434,8 @@ def ensemble_states_jax(problem, times, members):
   _, _, diffrax = _jax()
   batch = np.asarray(members, dtype=float)
   key = (_content_key(problem), int(grid.size), batch.shape, "ensemble")
-  compiled = _cached(key, lambda: jax.jit(jax.vmap(solve)))
-  solution = jax.block_until_ready(compiled(batch))
+  compiled = _cached(key, lambda: jax.jit(jax.vmap(solve, in_axes=(0, None))))
+  solution = jax.block_until_ready(compiled(batch, grid))
   states = np.asarray(solution.ys, dtype=float)
   ok = np.asarray(solution.result == diffrax.RESULTS.successful)
   return states, ok
@@ -444,13 +449,21 @@ def state_tangents_jax(problem, times, state):
   """
   jax, solve, grid = _traced_flow(problem, times)
   start = np.asarray(state, dtype=float)
-  primal_of = (lambda y0: solve(y0).ys)
+
+  def primal_of(y0, grid):
+    solution = solve(y0, grid)
+    return solution.ys, solution.event_mask
+
+  def states_of(y0, grid): return solve(y0, grid).ys
 
   key = (_content_key(problem), int(grid.size), int(start.size), "state-tangents")
-  primal, tangent = _cached(key, lambda: (jax.jit(primal_of), jax.jit(jax.jacfwd(primal_of))))
+  primal, tangent = _cached(key, lambda: (jax.jit(primal_of), jax.jit(jax.jacfwd(states_of))))
   with _stall_named(problem.config):
-    states = np.asarray(jax.block_until_ready(primal(start)), dtype=float)
-    jacobian = np.asarray(jax.block_until_ready(tangent(start)), dtype=float)
+    states, fired = jax.block_until_ready(primal(start, grid))
+    # an event ends a solve without an error, and leaves the times it did not reach infinite
+    if reason := _guard_reason(problem.config, fired): raise SimulationError(f"IMR integration failed: {reason}")
+    states = np.asarray(states, dtype=float)
+    jacobian = np.asarray(jax.block_until_ready(tangent(start, grid)), dtype=float)
   return states, jacobian
 
 def sensitivities_jax(problem, times, paths, at=None, values_only=False):

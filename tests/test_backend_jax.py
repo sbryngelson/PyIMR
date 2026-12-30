@@ -269,6 +269,24 @@ def test_an_instantaneous_sweep_compiles_once_but_still_answers_differently(meas
     assert np.abs(np.asarray(earlier) - np.asarray(later)).max() > 1e-9, "one program must not mean one answer"
 
 
+def test_a_heated_medium_uses_the_viscosity_it_was_given():
+  """The medium's viscous heating reads the law's own fields, so a program keyed by law type alone
+  kept the first material's heating for every later one: the answer depended on what ran before.
+  """
+  times = np.linspace(0.0, 4e-5, 30)
+
+  def medium(viscosity):
+    material = pyimr.InstantaneousMaterial(elastic=pyimr.NeoHookean(2500.0), viscous=pyimr.Newtonian(viscosity))
+    config = pyimr.SimulationConfig(R0=R0, Req=REQ, material=material, bubtherm=1, medtherm=1, Nt=9, Mt=9)
+    return pyimr.simulate(times, config).medium_temperature_k
+
+  _jax._COMPILED.clear()
+  alone = medium(0.5)
+  _jax._COMPILED.clear()
+  medium(0.05)
+  np.testing.assert_array_equal(medium(0.5), alone)
+
+
 def test_ogden_keeps_its_own_program_because_a_float_vector_cannot_carry_it():
   """`Ogden`'s moduli and exponents are variable-length tuples, so its numbers cannot
   travel in `p` and it stays keyed by content. Sharing a program across them would be

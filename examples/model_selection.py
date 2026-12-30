@@ -41,6 +41,9 @@ from pyimr.selection import (
 R0, REQ = 2.25e-4, 5.0e-5
 GRID_COUNT = 12
 TRUTH_MODEL = "SLS"
+# the nested closed-form laws, every one of which integrates across its whole box here. The rest of
+# `STANDARD_MODELS` does not -- Gent locks up -- and `measured_selection.py` shows how to drop such points
+MODELS = {name: STANDARD_MODELS[name] for name in ("newtonian", "NH", "NHKV", "qNH", "linmax", "qKV", "SLS")}
 TRIALS, NOISE_FRACTION, SEED = 8, 1e-3, 0
 WINDOW, SAMPLES = 20e-6, 120
 
@@ -60,7 +63,7 @@ def solve(material, _config):
 
 def main():
   times = np.linspace(0.0, WINDOW, SAMPLES)
-  clean, _ = evaluate_at(STANDARD_MODELS[TRUTH_MODEL], solve, TRUTH)
+  clean, _ = evaluate_at(MODELS[TRUTH_MODEL], solve, TRUTH)
 
   characteristic = characteristic_time(R0)
   threshold = STRAIN_RATE_THRESHOLD_PER_S * characteristic
@@ -79,11 +82,11 @@ def main():
   print(f"{TRIALS} trials, {int(keep.sum())}/{SAMPLES} samples pass the gate\n")
 
   evidences, start, solves = {}, time.perf_counter(), 0
-  for name, candidate in STANDARD_MODELS.items():
+  for name, candidate in MODELS.items():
     points, normalized, radii, stresses = solve_grid(candidate, solve, count=GRID_COUNT)
     solves += len(points)
     redundancies = redundancy_over_grid(
-      candidate, STANDARD_MODELS, points, stresses[:, keep], solve, weights=weights
+      candidate, MODELS, points, stresses[:, keep], solve, weights=weights
     )
     solves += len(points) * len(candidate.contains)
     evidences[name], chi_squared = log_evidence(

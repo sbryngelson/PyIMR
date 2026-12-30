@@ -64,6 +64,12 @@ def test_configuration_refusals(label, error, message, build):
 _MATERIAL_REFUSALS = [
   ("Oldroyd-B retardation greater", ValueError, "retardation_time_s must be no greater than relaxation_time_s",
    lambda: pyimr.OldroydB(0.1, 2e-6, 3e-6)),
+  ("cubic Zener retardation greater", ValueError, "retardation_time_s must be no greater than relaxation_time_s",
+   lambda: pyimr.CubicZener(2500.0, 0.1, 2e-6, 3e-6)),
+  ("relaxing material retardation greater", ValueError, "retardation_time_s must be no greater than relaxation_time_s",
+   lambda: pyimr.RelaxingMaterial(pyimr.NeoHookean(2500.0), 0.1, 2e-6, 3e-6)),
+  ("relaxing material elastic type", TypeError, "elastic must be a supported elastic model",
+   lambda: pyimr.RelaxingMaterial(pyimr.Newtonian(0.1), 0.1, 2e-6)),  # pyright: ignore[reportArgumentType]
   ("Giesekus retardation equal", ValueError, "retardation_time_s must be less than relaxation_time_s",
    lambda: pyimr.Giesekus(0.1, 2e-6, 2e-6, 0.2, points=12)),
   ("Ogden non-positive modulus", ValueError, r"Ogden requires sum\(shear_moduli_pa \* exponents\) > 0",

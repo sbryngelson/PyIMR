@@ -1,5 +1,6 @@
 """The wheel must contain every module the package imports."""
 
+import dataclasses
 import importlib
 import re
 import tempfile
@@ -107,6 +108,24 @@ def test_documentation_links_resolve():
     if not (page.parent / target).exists()
   ]
   assert not broken, f"unresolved documentation links: {broken}"
+
+
+def _public_materials():
+  from pyimr import _materials
+  # what is defined there, not its `__all__`: that list had already lost `LinearMaxwell`
+  return sorted(name for name, value in vars(_materials).items() if dataclasses.is_dataclass(value) and not name.startswith("_"))
+
+
+@pytest.mark.parametrize("name", _public_materials())
+def test_every_material_and_law_is_public_and_documented(name):
+  """Two models once shipped with no mention in the docs, and nothing failed.
+
+  Whole words in backticks, so `QuadraticZener` does not stand in for `Zener`.
+  """
+  assert name in pyimr.__all__, f"{name} is not exported from pyimr"
+  page = (_ROOT / "docs" / "materials.md").read_text()
+  prose = re.sub(r"^```.*?^```", "", page, flags=re.M | re.S)  # an import in an example is not documentation
+  assert re.search(rf"`{name}\b[^`\n]*`", prose), f"{name} is not described in docs/materials.md"
 
 
 def test_a_parameter_sweep_reuses_one_compiled_program():

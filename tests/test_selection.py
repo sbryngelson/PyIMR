@@ -18,6 +18,7 @@ from pyimr.selection import (
   STANDARD_MODELS,
   CandidateModel,
   compare,
+  evaluate_at,
   log_evidence,
   parameter_grid,
   redundancy_over_grid,
@@ -52,10 +53,32 @@ def test_every_contained_model_is_a_genuine_restriction():
       assert set(_REGISTRY[child_name].axes) < set(candidate.axes), f"{child_name} is not a restriction of {name}"
 
 
-def test_every_model_builds_from_exactly_its_own_axes():
-  for candidate in _REGISTRY.values():
-    theta = {a: float(np.sqrt(PARAMETER_BOUNDS[a][0] * PARAMETER_BOUNDS[a][1])) for a in candidate.axes}
-    assert candidate.build(theta) is not None
+def _solve_inputs(candidate, theta):
+  """Everything a solve reads off a candidate: the groups, any law they cannot carry, and the configuration."""
+  from pyimr._materials import law_values
+  from pyimr._prepare import params
+
+  material, config = evaluate_at(candidate, lambda *built: built, theta)
+  laws = tuple(law for law in (getattr(material, "elastic", None), getattr(material, "viscous", None)) if law_values(law) is None)
+  return params(277e-6, 277e-6 / 7.09, material), laws, config
+
+
+@pytest.mark.parametrize("name", _REGISTRY)
+def test_every_model_builds_from_exactly_its_own_axes(name):
+  """Its axes suffice, each one is required, and each one moves what the solver is given.
+
+  A builder that ignored an axis would still build, and the fit would charge the model for a
+  parameter that does nothing. Extra keys are not refused: `evaluate_at` hands `build` the
+  configuration axes too.
+  """
+  candidate = _REGISTRY[name]
+  theta = {a: float(np.sqrt(PARAMETER_BOUNDS[a][0] * PARAMETER_BOUNDS[a][1])) for a in candidate.axes}
+  base = _solve_inputs(candidate, theta)
+  assert _solve_inputs(candidate, dict(theta)) == base, "the comparison must see only the axes"
+  for axis in candidate.axes:
+    assert _solve_inputs(candidate, {**theta, axis: 1.1 * theta[axis]}) != base, f"{name} ignores its axis {axis!r}"
+    with pytest.raises(KeyError, match=axis):
+      evaluate_at(candidate, lambda *built: built, {a: v for a, v in theta.items() if a != axis})
 
 
 def test_every_axis_of_every_model_has_bounds():

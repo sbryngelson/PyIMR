@@ -151,3 +151,12 @@ def test_impossible_augmentations_are_refused(bad, message):
   call.update(bad)
   with pytest.raises(ValueError, match=message):
     augmented_information(call.pop("jacobian"), call.pop("differences"), **call)
+
+
+@pytest.mark.parametrize("extra", [np.zeros(SAMPLES), JACOBIAN[:, 0]])
+def test_a_parameter_with_no_effect_absorbs_nothing(extra):
+  """QR completes a rank-deficient basis with an arbitrary column, which then absorbed part of the difference."""
+  spike = np.eye(SAMPLES)[2]
+  _, alone = separability(JACOBIAN, spike)
+  _, padded = separability(np.column_stack([JACOBIAN, extra]), spike)
+  assert padded[0] == pytest.approx(alone[0], abs=1e-12)

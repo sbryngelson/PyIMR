@@ -459,7 +459,10 @@ def separability(jacobian, differences, *, weights=None):
   pseudo = (vectors[:, kept] / values[kept]) @ vectors[:, kept].T
   variance = np.where(unidentified, np.inf, np.diag(pseudo)[count:])
 
-  basis, _ = np.linalg.qr(material)
+  # the span of the material, by rank: QR of a rank-deficient matrix returns extra columns outside it
+  size = np.linalg.norm(material, axis=0)
+  left, strength, _ = np.linalg.svd(material / np.where(size > 0.0, size, 1.0), full_matrices=False)
+  basis = left[:, strength > strength.max(initial=0.0) * max(material.shape) * np.finfo(float).eps]
   absorbed = np.empty(rivals)
   for index, row in enumerate(columns):
     size = np.linalg.norm(row)

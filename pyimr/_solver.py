@@ -32,7 +32,7 @@ from ._config import (
   _readonly_optional,
   _validate_inputs,
 )
-from ._integrate import integrate as _integrate
+from ._integrate import integrate as _integrate, integrate_batch as _integrate_batch, program_key, shares_one_program
 from ._prepare import (
   _collapse_memory_state,
   _prepare_distributed_stress,
@@ -47,7 +47,7 @@ from ._thermal import _apply_thermal_boundaries, _far_field_singular_index
 from .thermal_fd import finite_diff_mat
 from .thermal_spectral import chebyshev_diff_mat, nodes as chebyshev_nodes
 
-__all__ = ["PreparedProblem", "prepare", "simulate", "simulate_with_sensitivities"]
+__all__ = ["PreparedProblem", "prepare", "simulate", "simulate_batch", "simulate_with_sensitivities"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,7 +296,9 @@ def _integrate_prepared(problem: PreparedProblem, tv, state=None):
   return time_s, states, stats
 
 def _solve_prepared(problem: PreparedProblem, tv, state=None) -> SimulationResult:
-  time_s, states, stats = _integrate_prepared(problem, tv, state)
+  return _finish(problem, *_integrate_prepared(problem, tv, state))
+
+def _finish(problem: PreparedProblem, time_s, states, stats) -> SimulationResult:
   try:
     return _build_result(problem, time_s, states, stats)
   except _MaterialDomainError as error:
@@ -305,6 +307,61 @@ def _solve_prepared(problem: PreparedProblem, tv, state=None) -> SimulationResul
 def simulate(tv, config: SimulationConfig) -> SimulationResult:
   """Run one simulation and return immutable physical histories."""
   return prepare(config).solve(tv)
+
+def _batching_pays(problem: PreparedProblem) -> bool:
+  """Whether members like this one are cheaper together than in turn.
+
+  Only the mechanical path with a lumped stress. Measured against solving in turn, on the
+  perturbed points of one Jacobian: 1.4x to 2.4x as fast there, 0.5x with `thermal="fd"` and
+  0.4x with a distributed stress. The implicit spectral path ran 1.7x as fast at `Nt=12` on
+  members that alike, but loses on unlike ones (see `solve_sweep`), so it is left out too.
+  """
+  config = problem.config
+  return not config.bubtherm and problem.distributed_stress is None and shares_one_program(config.material)
+
+def simulate_batch(tv, configs) -> list[SimulationResult | SimulationError]:
+  """`simulate(tv, config)` for each of `configs`, sharing one compiled program where that helps.
+
+  Entry `i` is what `simulate` returns for `configs[i]`, or the `SimulationError` it would have
+  raised, worded by the solver: a member that fails takes nothing else down. Every guard, and
+  the retry on a second solver when the steps run out, applies to each member as it would alone.
+
+  Members are batched when they differ only in numbers the program takes as inputs -- the
+  material's parameters, `Req` -- and are solved one after another when they do not, or when
+  batching is known to be slower: bubble thermal, distributed stress and `Ogden`. The batch runs
+  until its slowest member is done, so it suits members that are alike, such as the perturbed
+  points of a Jacobian. Each new width compiles once.
+  """
+  results: list = [None] * len(configs)
+  shared: dict = {}
+  for index, config in enumerate(configs):
+    try:
+      problem = prepare(config)
+      if _batching_pays(problem):
+        scale = problem.parameters["t0"]
+        options = {"args": _rhs_args(problem, problem.parameters, medium=None), "rtol": config.rtol, "atol": config.atol,
+                   "max_step": None if config.max_step_s is None else config.max_step_s / scale, "config": config}
+        time_s = _validate_inputs(tv, config)
+        key = program_key(time_s / scale, problem.initial_state, **options)
+        shared.setdefault(key, []).append((index, problem, time_s, options))
+      else:
+        results[index] = problem.solve(tv)
+    except SimulationError as error:
+      results[index] = error
+  for members in shared.values():
+    _, first, time_s, options = members[0]
+    if len(members) == 1: solved = [None]
+    else:
+      solved = _integrate_batch(_rhs, time_s / first.parameters["t0"], np.stack([problem.initial_state for _, problem, _, _ in members]),
+                                groups=[problem.parameters for _, problem, _, _ in members], **options)
+    for (index, problem, _, _), outcome in zip(members, solved, strict=True):
+      try:
+        if outcome is None: results[index] = problem.solve(tv)
+        elif outcome[1].success: results[index] = _finish(problem, time_s, *outcome)
+        else: results[index] = SimulationError(f"IMR integration failed: {outcome[1].message}", outcome[1])
+      except SimulationError as error:
+        results[index] = error
+  return results
 
 def simulate_with_sensitivities(tv, config: SimulationConfig, parameters):
   """Run one simulation with forward sensitivities."""

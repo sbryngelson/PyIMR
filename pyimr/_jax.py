@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from collections.abc import Mapping
+from typing import Any
 
 from ._config import InitialState, PhysicalParameters, SimulationError, SolverStats
 from ._materials import Zener
@@ -87,8 +88,11 @@ def _cached(key, build):
   _COMPILED[key] = _COMPILED.pop(key)
   return hit
 
-def integrate_jax(rhs, times, initial, *, args, rtol, atol, failure, label="", max_step=None, cache_key=None, config=None):
-  """Run `rhs` through diffrax, returning `(times, states, stats)`."""
+def integrate_jax(rhs, times, initial, *, args, rtol, atol, failure, label="", max_step=None, cache_key=None, config=None, groups=None) -> Any:
+  """Run `rhs` through diffrax, returning `(states, stats)`.
+
+  With `groups`, one `p` per member, `initial` is stacked and the return is a list of those pairs.
+  """
   jax, jnp, diffrax = _jax()
   from time import perf_counter
 
@@ -138,7 +142,13 @@ def integrate_jax(rhs, times, initial, *, args, rtol, atol, failure, label="", m
         saveat=diffrax.SaveAt(ts=grid), max_steps=budget, throw=False, event=event,
       )
 
-    return jax.jit(solve)
+    return jax.jit(solve if groups is None else jax.vmap(solve, in_axes=(None, 0, 0)))
+
+  if groups is not None:
+    assert cache_key is not None
+    stacked = {name: np.array([p[name] for p in groups], dtype=float) for name in dynamic}
+    return _run_members(lambda chosen, name: _cached((*cache_key, name), lambda: program(chosen)),
+                        (np.asarray(times, dtype=float), np.asarray(initial, dtype=float), stacked), solver, solver_name, label)
 
   grid_values = jnp.asarray(np.asarray(times, dtype=float))
   start_values = jnp.asarray(np.asarray(initial, dtype=float))
@@ -185,6 +195,37 @@ def integrate_jax(rhs, times, initial, *, args, rtol, atol, failure, label="", m
 
   if not stats.success: raise SimulationError(f"{failure}: {stats.message}", stats)
   return states, stats
+
+def _run_members(compiled, inputs, solver, solver_name, label):
+  """`(states, stats)` per member of one vmapped solve, failures included rather than raised."""
+  jax, _, diffrax = _jax()
+  from time import perf_counter
+
+  def run(chosen, name):
+    started = perf_counter()
+    solution = jax.block_until_ready(compiled(chosen, name)(*inputs))
+    elapsed = (perf_counter() - started) / len(inputs[1])
+    states = np.asarray(solution.ys, dtype=float)
+    ok, spent = (np.asarray(solution.result == code) for code in (diffrax.RESULTS.successful, diffrax.RESULTS.max_steps_reached))
+    finite = np.isfinite(states).all(axis=(1, 2))
+    members = []
+    for index, steps in enumerate(np.asarray(solution.stats["num_steps"])):
+      message = "The solver successfully reached the end of the integration interval."
+      if not ok[index]: message = str(jax.tree.map(lambda leaf, at=index: leaf[at], solution.result))
+      elif not finite[index]: message = f"{message}; solution contains non-finite states"
+      members.append((states[index].T, SolverStats(
+        backend=f"jax-{name}{label}-batch", success=bool(ok[index] and finite[index]), message=message,
+        nfev=int(steps), njev=0, nlu=0, elapsed_s=elapsed,
+      )))
+    return members, spent
+
+  members, spent = run(solver, solver_name)
+  # the retry a single solve gets. The whole batch goes again, so its width -- and with it
+  # the compiled program -- does not depend on how many members ran out of steps
+  if solver_name == "tsit5" and spent.any():
+    again, _ = run(diffrax.Dopri8(), "dopri8")
+    members = [second if out else first for first, second, out in zip(members, again, spent, strict=True)]
+  return members
 
 class _Overridden:
 

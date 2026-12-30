@@ -102,21 +102,31 @@ def whitening(times, deviation, correlation_time=None):
 
 
 def correlation_time_from(residual, times):
-  """The `tau` whose AR(1) lag-one matches these residuals: `tau = -dt / log(rho)`.
+  """`(tau, rho)`: the lag-one correlation of these residuals and the `tau` that matches it.
 
-  Estimated from the fit's own residual rather than assumed, and `inf` when the residuals
-  show no positive correlation -- in which case the independent likelihood was right.
+  `tau` solves `mean(exp(-dt / tau)) = rho` over the sample spacings, which is
+  `-dt / log(rho)` when they are even. Estimated from the fit's own residual rather than
+  assumed, and `inf` when the residuals show no positive correlation -- in which case the
+  independent likelihood was right.
   """
   values = finite_array("residual", residual).ravel()
   moment = finite_array("times", times).ravel()
   if values.size < 8: raise ValueError("at least 8 residuals are needed")
+  if moment.size != values.size: raise ValueError(f"times has {moment.size} samples for {values.size} residuals")
+  spacing = np.diff(moment)
+  if np.any(spacing <= 0.0): raise ValueError("times must be increasing")
   centred = values - values.mean()
   variance = float(centred @ centred)
   if variance <= 0.0: raise ValueError("residuals are constant")
   rho = float(centred[:-1] @ centred[1:]) / variance
   if rho <= 0.0: return float("inf"), rho
-  spacing = float(np.median(np.diff(moment)))
-  return -spacing / np.log(rho), rho
+  # one `dt` cannot stand for uneven spacings; each end of the bracket is the answer if they were
+  # all the smallest or all the largest
+  low, high = -float(spacing.min()) / np.log(rho), -float(spacing.max()) / np.log(rho)
+  if high - low <= 1e-9 * high: return 0.5 * (low + high), rho
+  from scipy.optimize import brentq
+  matched = brentq(lambda tau: float(np.mean(np.exp(-spacing / tau))) - rho, low, high, xtol=1e-12 * high)
+  return float(np.asarray(matched)), rho
 
 def characteristic_time(maximum_radius, *, density=WATER_DENSITY, ambient_pressure=ATMOSPHERIC_PRESSURE):
   """Inertial collapse time `R_max sqrt(rho / p_inf)` -- the usual nondimensionalization.
@@ -213,6 +223,33 @@ def beta_quadrature(*, minimum=0.05, maximum=10.0, count=200):
   weights = density * rule
   return nodes, weights / weights.sum()
 
+_BETA_RANGE = (0.05, 10.0)
+_LEGENDRE = np.polynomial.legendre.leggauss(120)
+
+def _peak_quadrature(chi_squared, count):
+  """Gauss-Legendre nodes in `log beta` over the part of the prior range that carries the integral.
+
+  In `u = log beta` the log-integrand is concave, so the points where it has fallen 40 nats
+  below its peak bracket everything that matters, whatever `count` is.
+  """
+  low, high = np.log(_BETA_RANGE)
+  def height(u): return -0.5 * chi_squared * np.exp(-2.0 * u) - count * u + u - np.log1p(np.exp(2.0 * u))
+  peak = low if chi_squared <= 0.0 else float(np.clip(0.5 * np.log(chi_squared / count), low, high))
+  target = height(peak) - 40.0
+  ends = []
+  for edge in (low, high):
+    inside, outside = peak, edge
+    if height(edge) < target:
+      for _ in range(50):
+        middle = 0.5 * (inside + outside)
+        if height(middle) < target: outside = middle
+        else: inside = middle
+    ends.append(outside)
+  half = 0.5 * (ends[1] - ends[0])
+  nodes = np.exp(ends[0] + half * (_LEGENDRE[0] + 1.0))
+  mass = np.arctan(_BETA_RANGE[1]) - np.arctan(_BETA_RANGE[0])
+  return nodes, half * _LEGENDRE[1] * nodes / (1.0 + nodes**2) / mass
+
 def marginal_log_likelihood(chi_squared, count, *, nodes=None, weights=None, normalization=0.0):
   """Marginalize the noise scale out of a Gaussian likelihood (eqn 17).
 
@@ -224,12 +261,18 @@ def marginal_log_likelihood(chi_squared, count, *, nodes=None, weights=None, nor
   The forward model never re-enters, so marginalizing costs one pass over the grid rather
   than one solve per node. `normalization` is `sum(log(2 pi sigma^2))` -- constant in
   `beta`, so it may be left at zero when only differences matter.
+
+  Left to itself this places its nodes where the integrand is, over the same prior range as
+  `beta_quadrature`. The integrand is only `beta / sqrt(2 count)` wide, and a fixed uniform
+  grid steps over it: 200 nodes on [0.05, 10] are off by 1.2 nats at `count = 201`,
+  `beta = 0.225`, and by 19 nats at `count = 2010`. Pass `nodes` and `weights` to use a grid
+  of your own.
   """
   chi_squared, count = float(chi_squared), int(count)
   if chi_squared < 0.0: raise ValueError("chi_squared must be non-negative")
   if count <= 0: raise ValueError("count must be positive")
   if (nodes is None) != (weights is None): raise ValueError("pass both nodes and weights, or neither")
-  if nodes is None: nodes, weights = beta_quadrature()
+  if nodes is None: nodes, weights = _peak_quadrature(chi_squared, count)
 
   nodes = np.asarray(nodes, dtype=float)
   weights = np.asarray(weights, dtype=float)
@@ -455,7 +498,11 @@ def discrepancy(residual, jacobian, *, absorbed_ratio=1.0, tolerance=1e-2):
   defensible default and is not conservative -- nothing forbids the invisible component being
   larger.
 
-  `residual` must be whitened by the standard error of the MEAN, `spread / sqrt(trials)`, when
+  `residual` is data minus model, `y - m`. Nothing here depends on its sign, but `identifiable`
+  carries it to `enrichment_overlap`, which does. `LikelihoodEvaluation.residual` is `m - y`, so
+  negate that one first.
+
+  It must be whitened by the standard error of the MEAN, `spread / sqrt(trials)`, when
   `y` is an average over repeats. Dividing by `spread` instead understates the misfit by
   `sqrt(trials)` and is the same omission `lack_of_fit` exists to correct.
 
@@ -541,7 +588,8 @@ def enrichment_overlap(identifiable, jacobian, directions, *, one_sided=True):
   SIGN, WHICH IS NOT A DETAIL. Most enrichment amplitudes are one-sided -- a Maxwell arm's
   share, a stiffening coefficient and a switched-on transport term are all non-negative -- so
   a candidate whose direction ANTI-aligns with the discrepancy cannot reduce it at any
-  admissible amplitude. Scoring `|cos|` treats such a candidate as promising: measured on
+  admissible amplitude. This reads `identifiable` as data minus model: built from the
+  `m - y` that `LikelihoodEvaluation.residual` holds, every verdict is reversed. Scoring `|cos|` treats such a candidate as promising: measured on
   these records, a second relaxation arm scored 58% at 23 C from a cosine of
   -0.762, and it can only ever make the residual worse. `reachable` marks the sign, `best`
   skips what is unreachable, and `one_sided=False` restores the symmetric reading for an
@@ -569,7 +617,10 @@ def enrichment_overlap(identifiable, jacobian, directions, *, one_sided=True):
   size = float(np.linalg.norm(left))
   if size <= 0.0: raise ValueError("the identifiable discrepancy is zero; nothing to explain")
 
-  basis, _ = np.linalg.qr(matrix)                 # an orthonormal basis for what refitting absorbs
+  # An orthonormal basis for what refitting absorbs. SVD with a rank cut, not QR: for a column
+  # that is zero or repeats another, QR adds an arbitrary direction that no parameter reaches.
+  basis, spread, _ = np.linalg.svd(matrix, full_matrices=False)
+  basis = basis[:, spread > max(matrix.shape) * np.finfo(float).eps * spread[0]]
   overlap, reachable, surviving = {}, {}, []
   for name, direction in directions.items():
     column = finite_array(f"direction {name!r}", direction).ravel()

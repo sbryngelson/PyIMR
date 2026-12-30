@@ -532,6 +532,14 @@ class CandidateFit:
     """Whether a second basin came within one nat of the best."""
     return len(self.costs) > 1 and (self.costs[1] - self.costs[0]) < 1.0
 
+def _noise_model(times, scale, samples, correlation_time_s):
+  """The whitening both the fit and its evidence use. A time in seconds needs times in seconds:
+  sample numbers instead put neighbours a second apart, which is independent noise."""
+  if times is None:
+    if correlation_time_s is not None: raise ValueError("correlation_time_s needs the sample times; pass times=")
+    times = np.arange(samples)
+  return whitening(times, np.broadcast_to(scale, (samples,)), correlation_time_s)
+
 def fit_candidate(candidate, solve, observed, deviation, *, correlation_time_s=None, times=None,
                   bounds=None, starts=8, seed=0, max_evaluations=200, separation=1e-2, seeds=None):
   """Fit a candidate by multistart least squares in the prior's unit coordinates.
@@ -586,8 +594,7 @@ def fit_candidate(candidate, solve, observed, deviation, *, correlation_time_s=N
   if not 0.0 < float(separation) < 1.0: raise ValueError("separation must lie in (0, 1)")
   measured = np.asarray(observed, dtype=float).ravel()
   scale = deviation_for(deviation, measured.size)
-  noise = whitening(np.arange(measured.size) if times is None else times,
-                    np.broadcast_to(scale, measured.shape), correlation_time_s)
+  noise = _noise_model(times, scale, measured.size, correlation_time_s)
 
   # An optimiser walking a six-dimensional box WILL step somewhere the material does not
   # integrate -- Gent locks up, a collapse outruns the step budget, a constructor refuses
@@ -730,8 +737,7 @@ def candidate_log_evidence(candidate, solve, observed, deviation, unit_point, *,
       raise ValueError(f"solve returned {radius.size} samples against {measured.size} observations")
     return radius
 
-  noise = whitening(np.arange(measured.size) if times is None else times,
-                    np.broadcast_to(scale, measured.shape), correlation_time_s)
+  noise = _noise_model(times, scale, measured.size, correlation_time_s)
   residual = noise.apply(trace(unit) - measured)
   jacobian = np.empty((residual.size, unit.size))
   for index in range(unit.size):

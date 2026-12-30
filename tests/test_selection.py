@@ -19,6 +19,7 @@ from pyimr.selection import (
   CandidateModel,
   compare,
   evaluate_at,
+  fit_candidate,
   log_evidence,
   parameter_grid,
   redundancy_over_grid,
@@ -416,3 +417,16 @@ def test_the_evidence_reports_an_unsolvable_point_as_one_kind_of_failure():
   for solver in (raises, lambda _m: None):
     with pytest.raises(ValueError, match="does not solve"):
       candidate_log_evidence(candidate, solver, observed, 1.0, unit)
+
+
+def test_a_correlation_time_without_sample_times_is_refused():
+  """Sample numbers stood in for the times, so a tau in microseconds against a spacing of one
+  second gave exactly the independent answer, with nothing to say it had been ignored."""
+  candidate = CandidateModel("line", lambda t: t, ("mu", "g"))  # pyright: ignore[reportArgumentType]
+  ramp = np.linspace(0.0, 1.0, 30)
+  def solve(material, _config): return np.log(material["mu"]) * ramp + np.log(material["g"]), None
+  observed = np.log(1e-2) * ramp + np.log(3e3)
+  for call in (lambda **k: fit_candidate(candidate, solve, observed, 0.1, starts=1, **k),
+               lambda **k: candidate_log_evidence(candidate, solve, observed, 0.1, [0.5, 0.5], **k)):
+    with pytest.raises(ValueError, match="needs the sample times"): call(correlation_time_s=2e-6)
+    call(correlation_time_s=2e-6, times=1e-6 * np.arange(30))

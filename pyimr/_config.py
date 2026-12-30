@@ -19,7 +19,7 @@ from ._materials import (
   Zener,
   _stress_state_count,
 )
-from ._thermal import _GAM_TAIT, _HUGONIOT_S, _NSTATE_TAIT
+from ._thermal import _GAM_TAIT, _HUGONIOT_S, _NSTATE_TAIT, pvsat
 
 __all__ = [
   "C8",
@@ -529,6 +529,19 @@ def _validate_config(config) -> None:
   # so a wall Mach above one is meaningful there rather than a typo
   if c.max_wall_mach is not None and not (np.isfinite(c.max_wall_mach) and c.max_wall_mach > 0.0):
     raise ValueError("max_wall_mach must be finite and positive, or None to disable")
+  # a pulse of no width is dropped in silence, and one of no frequency is a constant pressure
+  if c.pA != 0.0 and c.sampled_forcing is None:
+    if c.wave_type in (1, 3) and c.TW <= 0.0: raise ValueError(f"wave_type={c.wave_type} needs a positive width TW")
+    if c.wave_type == 2 and c.omega <= 0.0: raise ValueError("wave_type=2 needs a positive angular frequency omega")
+  # what is left of the bubble pressure after the vapour is the gas, which cannot be negative
+  if c.vapor:
+    vapor_pressure = float(pvsat(c.T8))
+    if vapor_pressure >= c.physics.far_field_pressure_pa + 2.0 * c.physics.surface_tension_n_m / c.Req:
+      raise ValueError(f"no gas is left at equilibrium: the vapour pressure at T8={c.T8:g} K is {vapor_pressure:.4g} Pa, "
+                       "at or above the pressure in a bubble of radius Req")
+    given = c.initial.internal_pressure_pa
+    if given is not None and given < vapor_pressure:
+      raise ValueError(f"initial.internal_pressure_pa={given:g} is below the vapour pressure at T8={c.T8:g} K, {vapor_pressure:.4g} Pa")
   if c.medtherm and not c.bubtherm: raise ValueError("medtherm=1 requires bubtherm=1")
   if c.masstrans and not c.bubtherm: raise ValueError("masstrans=1 requires bubtherm=1")
   if c.masstrans and not c.vapor: raise ValueError("masstrans=1 requires vapor=1")

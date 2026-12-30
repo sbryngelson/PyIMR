@@ -144,6 +144,33 @@ def _cached(key, build):
   _COMPILED[key] = _COMPILED.pop(key)
   return hit
 
+def _guard_event(config, p):
+  """The event that stops a solve at `min_radius_ratio` or `max_wall_mach`, or None if neither is set.
+
+  A guard on the state has to STOP the solve, not be checked afterwards: the runs these exist
+  to catch never reach afterwards, they exhaust the step budget instead. Each condition is
+  boolean and reads one slot, so it costs a comparison per step. `_guard_reason` reads
+  `event_mask` back in the order the conditions are given here.
+  """
+  if config is None: return None
+  _, _, diffrax = _jax()
+  floor, ceiling = config.min_radius_ratio, config.max_wall_mach
+  conditions = []
+  if floor is not None: conditions.append(lambda t, y, a, **kw: y[0] < floor)
+  if ceiling is not None: conditions.append(lambda t, y, a, **kw: y[1] >= ceiling * p["Cstar"])
+  return diffrax.Event(conditions) if conditions else None
+
+def _guard_reason(config, event_mask):
+  """Which guard stopped a solve, in the caller's terms, or None if none did."""
+  reasons = []
+  if config is not None and config.min_radius_ratio is not None:
+    reasons.append(f"the bubble collapsed below min_radius_ratio {config.min_radius_ratio:g}, where the "
+                   f"model is not physical; raise or disable it to integrate through")
+  if config is not None and config.max_wall_mach is not None:
+    reasons.append(f"the rebounding wall reached max_wall_mach {config.max_wall_mach:g}, where the "
+                   f"{config.dynamics} form is singular; raise or disable it to integrate through")
+  return next((text for text, hit in zip(reasons, event_mask or (), strict=True) if bool(hit)), None)
+
 def integrate_jax(rhs, times, initial, *, args, rtol, atol, failure, label="", max_step=None, cache_key=None, config=None, groups=None, begin=None) -> Any:
   """Run `rhs` through diffrax, returning `(states, stats)`.
 
@@ -155,11 +182,6 @@ def integrate_jax(rhs, times, initial, *, args, rtol, atol, failure, label="", m
 
   solver, solver_name = (diffrax.Tsit5(), "tsit5") if config is None else _solver_for(config, diffrax, differentiating=False)
   budget = 1_000_000 if config is None else int(config.max_steps)
-  floor = None if config is None else config.min_radius_ratio
-  ceiling = None if config is None else config.max_wall_mach
-  # read here rather than in the message: `ceiling is not None` implies `config is not None`,
-  # and nothing in the types says so
-  form = "" if config is None else config.dynamics
 
   # The nondimensional groups are traced ARGUMENTS, not constants closed over. Baking them
   # in made the cache key depend on their values, so every distinct parameter set was a
@@ -180,23 +202,12 @@ def integrate_jax(rhs, times, initial, *, args, rtol, atol, failure, label="", m
       # traced values rather than reused from preparation.
       rebuilt = None if medium is None else medium_with_parameters(medium, merged, xp=jnp)
       inner = args._replace(p=merged, mt=rebuilt)
-      # A guard on the state has to STOP the solve, not be checked afterwards: the runs these
-      # exist to catch never reach afterwards, they exhaust the step budget instead. Each
-      # condition is boolean and reads one slot, so it costs a comparison per step.
-      #
-      # `active` fixes the order the conditions are passed in, and `run` reads `event_mask`
-      # back against the same order to say WHICH one fired -- otherwise two guards share one
-      # message and the caller learns only that something tripped.
-      sonic = None if ceiling is None else ceiling * merged["Cstar"]
-      conditions = [fn for fn, on in ((lambda t, y, a, **kw: y[0] < floor, floor is not None),
-                                      (lambda t, y, a, **kw: y[1] >= sonic, ceiling is not None))
-                    if on]
-      event = diffrax.Event(conditions) if conditions else None
       return diffrax.diffeqsolve(
         diffrax.ODETerm(lambda t, y, _a: jnp.asarray(rhs(t, y, *inner, xp=jnp))), chosen,
         t0=begin, t1=grid[-1], dt0=None, y0=start,
         stepsize_controller=_stall_controller()(rtol=rtol, atol=atol, dtmax=max_step),
-        saveat=diffrax.SaveAt(subs=(diffrax.SubSaveAt(ts=grid), diffrax.SubSaveAt(t1=True))), max_steps=budget, throw=False, event=event,
+        saveat=diffrax.SaveAt(subs=(diffrax.SubSaveAt(ts=grid), diffrax.SubSaveAt(t1=True))), max_steps=budget, throw=False,
+        event=_guard_event(config, merged),
       )
 
     return jax.jit(solve if groups is None else jax.vmap(solve, in_axes=(None, 0, 0, None)))
@@ -210,16 +221,7 @@ def integrate_jax(rhs, times, initial, *, args, rtol, atol, failure, label="", m
     # the guard's whole point is to say what happened, and diffrax's own wording for a
     # terminated solve names the mechanism rather than the cause
     if not ok and solution.result == diffrax.RESULTS.event_occurred:
-      reasons = []
-      if floor is not None:
-        reasons.append(f"the bubble collapsed below min_radius_ratio {floor:g}, where the "
-                       f"model is not physical; raise or disable it to integrate through")
-      if ceiling is not None:
-        reasons.append(f"the rebounding wall reached max_wall_mach {ceiling:g}, where the "
-                       f"{form} form is singular; raise or disable it to "
-                       f"integrate through")
-      fired = [bool(flag) for flag in solution.event_mask]
-      message = next((text for text, hit in zip(reasons, fired, strict=True) if hit), message)
+      message = _guard_reason(config, solution.event_mask) or message
     stalled = bool(solution.result == diffrax.RESULTS.dt_min_reached)
     exhausted = stalled or bool(solution.result == diffrax.RESULTS.max_steps_reached)
     if exhausted and config is not None:
@@ -487,6 +489,8 @@ def sensitivities_jax(problem, times, paths, at=None, values_only=False):
       scalars["TW"], scalars["DT"], scalars["mn"], config.wave_type, config.bubtherm, config.masstrans, physics,
       xp=jnp, scales=scales,
     )
+    # as `prepare` does, which has already chosen the pressure the bubble starts at
+    if initial.internal_pressure_pa is not None: p["Pb"] = initial.internal_pressure_pa / p["P8"]
     collapse = collapse_value
     if collapse_jacobian is not None:
       collapse = jnp.asarray(collapse_value) + collapse_jacobian @ (traced - jnp.asarray(traced_base))
@@ -499,8 +503,9 @@ def sensitivities_jax(problem, times, paths, at=None, values_only=False):
       diffrax.ODETerm(lambda t, y, _a: jnp.asarray(_rhs(t, y, *args, xp=jnp))), _solver_for(config, diffrax)[0],
       # the traced state is the configured one, which holds at t = 0 whatever is asked for first
       t0=0.0 * grid[0], t1=grid[-1], dt0=None, y0=start,
-      stepsize_controller=_stall_controller()(rtol=config.rtol, atol=config.atol),
-      saveat=diffrax.SaveAt(ts=grid), max_steps=config.max_steps, adjoint=diffrax.ForwardMode(),
+      stepsize_controller=_stall_controller()(
+        rtol=config.rtol, atol=config.atol, dtmax=None if config.max_step_s is None else config.max_step_s / p["t0"]),
+      saveat=diffrax.SaveAt(ts=grid), max_steps=config.max_steps, adjoint=diffrax.ForwardMode(), event=_guard_event(config, p),
     )
     states = solution.ys
     radius, velocity = states[:, 0], states[:, 1]
@@ -524,11 +529,11 @@ def sensitivities_jax(problem, times, paths, at=None, values_only=False):
       [radius, radius * length, velocity * length / p["t0"], pressure * p["P8"], stress_pa], axis=1
     )
     fields = _thermal_fields(states, p, problem, medium, jnp, _apply_thermal_boundaries, scalars["T8"])
-    return (states, derived, *fields, solution.stats["num_steps"])
+    return (states, derived, *fields, solution.stats["num_steps"], solution.event_mask)
 
   def differentiable(traced, grid_s):
-    """`outputs` without the step count, which is what `jacfwd` may be applied to."""
-    return outputs(traced, grid_s)[:-1]
+    """`outputs` without the step count and guards, which is what `jacfwd` may be applied to."""
+    return outputs(traced, grid_s)[:-2]
 
   point = traced_base if at is None else np.asarray(at, dtype=float)
   batched = point.ndim == 2
@@ -559,7 +564,15 @@ def sensitivities_jax(problem, times, paths, at=None, values_only=False):
   # `jax.jit` traces lazily, so leaving `tangent_fn` uncalled skips the whole `jacfwd`
   # rather than merely discarding it.
   with _stall_named(config):
-    primal = plain(primal_fn(values, grid))
+    *primal_group, fired = primal_fn(values, grid)
+    # an event ends a solve without an error, and leaves the times it did not reach infinite
+    if fired is not None:
+      masks = [np.atleast_1d(np.asarray(mask)) for mask in fired]
+      stopped = np.flatnonzero(np.any(masks, axis=0))
+      if stopped.size:
+        which = f"point {int(stopped[0])}: " if batched else ""
+        raise SimulationError(f"IMR integration failed: {which}{_guard_reason(config, [mask[stopped[0]] for mask in masks])}")
+    primal = plain(primal_group)
     tangents = None if values_only else plain(tangent_fn(values, grid))
   return primal, tangents
 

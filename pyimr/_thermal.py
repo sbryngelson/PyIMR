@@ -210,7 +210,6 @@ def _wall_theta_bw_full(
   theta_tail,
   Tm_tail,
   kv_tail,
-  kv_end_stale,
   P,
   alpha_v,
   alpha_g,
@@ -228,32 +227,32 @@ def _wall_theta_bw_full(
   xp=np,
 ):
   """Wall energy balance with equilibrium phase change, solved on `kv in (0, 1)`."""
-  alpha_m = kv_end_stale * alpha_v + (1.0 - kv_end_stale) * alpha_g
-  beta_m = kv_end_stale * beta_v + (1.0 - kv_end_stale) * beta_g
+  def theta_of(Tw, kv): return kirchhoff_theta(Tw, kv * alpha_v + (1.0 - kv) * alpha_g, kv * beta_v + (1.0 - kv) * beta_g)
 
-  # Hoisted: these three contractions do not depend on `kv`, and the root find evaluates
+  # Hoisted: these four contractions do not depend on `kv`, and the root find evaluates
   # `resid` ~29 times per RHS call. Left inside, the Nt- and Mt-length dot products were
   # recomputed every iteration; everything that actually varies with `kv` is scalar.
   flux_fixed = xp.sum(grad_Tm[1:] * Tm_tail) + xp.sum(grad_Trans[1:] * theta_tail)
   carrier_fixed = xp.sum(grad_C[1:] * kv_tail)
+  vapor_fixed = xp.sum(grad_Trans[1:] * kv_tail)
 
   def resid(kv):
     Tw = _T_of_kv(kv, P, T8, Rvg_ratio, pressure_scale, xp=xp)
-    theta_bw = kirchhoff_theta(Tw, alpha_m, beta_m)
-    flux = grad_Tm[0] * Tw + grad_Trans[0] * theta_bw + flux_fixed
+    # the heat flux is `d theta` less the part of it that is a gradient of `kv`
+    slope_kv = kirchhoff_theta(Tw, alpha_v - alpha_g, beta_v - beta_g)
+    flux = grad_Tm[0] * Tw + grad_Trans[0] * theta_of(Tw, kv) + flux_fixed - slope_kv * (grad_Trans[0] * kv + vapor_fixed)
     denominator = (kv * Rva_diff + Rg_star) * Tw * (1.0 - kv)
     return denominator * flux + P * (grad_C[0] * kv + carrier_fixed)
 
   kv = _bracketed_root(resid, xp=xp)
-  return kirchhoff_theta(_T_of_kv(kv, P, T8, Rvg_ratio, pressure_scale, xp=xp), alpha_m, beta_m)
+  return theta_of(_T_of_kv(kv, P, T8, Rvg_ratio, pressure_scale, xp=xp), kv), kv
 
 def _apply_thermal_boundaries(theta, Tm, kv, P, p, medium, masstrans, *, xp=np):
   if medium is not None and masstrans:
-    theta = at_set(theta, -1, _wall_theta_bw_full(
+    theta_wall, kv_wall = _wall_theta_bw_full(
       theta[-2::-1],
       Tm[1:],
       kv[-2::-1],
-      kv[-1],
       P,
       p["alpha_v"],
       p["alpha_g"],
@@ -268,16 +267,17 @@ def _apply_thermal_boundaries(theta, Tm, kv, P, p, medium, masstrans, *, xp=np):
       medium.grad_Trans,
       medium.grad_C,
       xp=xp,
-    ))
+    )
+    theta, kv = at_set(theta, -1, theta_wall), at_set(kv, -1, kv_wall)
   elif medium is not None:
     theta = at_set(theta, -1, _wall_theta_bw(theta[-2::-1], Tm[1:], p["alpha_g"], p["beta_g"], medium.grad_Tm, medium.grad_Trans, xp=xp))
-  alpha_m = None
-  if masstrans:
-    alpha_m = kv * p["alpha_v"] + (1.0 - kv) * p["alpha_g"]
-    beta_m = kv * p["beta_v"] + (1.0 - kv) * p["beta_g"]
-    temperature = kirchhoff_temperature(theta, alpha_m, beta_m, xp=xp)
-    kv = at_set(kv, -1, _kv_of_T(temperature[-1], P, p["T8"], p["Rv_star"] / p["Rg_star"], p["P8"], xp=xp))
-  else:
-    temperature = kirchhoff_temperature(theta, p["alpha_g"], p["beta_g"], xp=xp)
+  if masstrans and medium is None:
+    # the wall slots hold the starting pair, so they give the fixed wall temperature; the
+    # vapour fraction there follows the pressure, and `theta` follows the vapour fraction
+    wall = kirchhoff_temperature(theta[-1], *mixture_kirchhoff(kv[-1], p, masstrans), xp=xp)
+    kv = at_set(kv, -1, _kv_of_T(wall, P, p["T8"], p["Rv_star"] / p["Rg_star"], p["P8"], xp=xp))
+    theta = at_set(theta, -1, kirchhoff_theta(wall, *mixture_kirchhoff(kv[-1], p, masstrans)))
+  alpha_m, beta_m = mixture_kirchhoff(kv, p, masstrans)
+  temperature = kirchhoff_temperature(theta, alpha_m, beta_m, xp=xp)
   if Tm is not None: Tm = at_set(Tm, 0, temperature[-1])
   return theta, Tm, kv, temperature, alpha_m

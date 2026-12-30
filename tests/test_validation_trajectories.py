@@ -30,13 +30,10 @@ _PINNED_MEDIAN_BOUNDS = {
   "vapor=1 (T=298.15K)": 4e-07,
   "bubtherm=1 (thermal PDE)": 8e-06,
   "medtherm=1 (liquid layer)": 8e-06,
-  "masstrans=1+medtherm=1 (coupled)": 7e-06,
   "no constitutive stress": 7e-06,
   "quadratic Zener": 6e-06,
   "keller-enthalpy/tait": 2e-07,
   "keller-enthalpy/tait+Zener": 7e-06,
-  "coupled Oldroyd-B": 5e-06,
-  "coupled NHKV": 7e-06,
 }
 
 
@@ -83,7 +80,7 @@ _EXTENDED: list[tuple[str, dict[str, Any], str]] = [
   ("vapor=1 (T=298.15K)", dict(vapor=1, T8=298.15), "ref_vapor.csv"),
   ("bubtherm=1 (thermal PDE)", dict(bubtherm=1, Nt=25, thermal="fd"), "ref_bubtherm.csv"),
   ("medtherm=1 (liquid layer)", dict(bubtherm=1, medtherm=1, Nt=25, Mt=25, thermal="fd"), "ref_medtherm.csv"),
-  ("masstrans=1+medtherm=1 (coupled)", dict(bubtherm=1, vapor=1, masstrans=1, medtherm=1, Nt=25, Mt=25, thermal="fd"), "ref_masstrans_medtherm.csv"),
+  # The runs with mass transfer are in test_vapor_transport.py: IMRv2 has two errors there.
   ("no constitutive stress", dict(material=pyimr.NoStress()), "ref_stress0.csv"),
   ("quadratic Zener", dict(material=pyimr.QuadraticZener(2500.0, 0.1, 2 * T0, 0.4 * T0, 0.25)), "ref_stress4.csv"),
   ("keller-enthalpy/tait", dict(dynamics="keller-enthalpy", liquid_eos="tait"), "ref_radial3.csv"),
@@ -110,58 +107,12 @@ def test_extended_feature_trajectory(label, options, reference_file, measured):
 
 _FULL: dict[str, Any] = dict(bubtherm=1, medtherm=1, masstrans=1, vapor=1, Nt=25, Mt=25, thermal="fd")
 
-_IMRV2_SZERO = -0.1600469117114953
-
-
-def test_collapse_zener(measured):
-  config = pyimr.SimulationConfig(R0=R0, Req=REQ, material=zener(), collapse=pyimr.CollapseInitialization(), **_FULL)
-  computed = pyimr.simulate(reference_times(), config).radius_ratio
-  upstream = reference("ref_collapse_zener.csv")
-  worst, typical = deviation(upstream, computed), median_deviation(upstream, computed)
-  measured("collapse Zener", f"max|dR|={worst:.2e}  median={typical:.2e}")
-  assert worst < _PINNED_TOLERANCE
-
-
-def test_collapse_zener_with_upstream_szero(measured):
-  """The residual above is entirely one number: the precursor stress at maximum"""
-  config = pyimr.SimulationConfig(R0=R0, Req=REQ, material=zener(), initial=pyimr.InitialState(stress_state=(_IMRV2_SZERO,)), **_FULL)
-  worst = deviation(reference("ref_collapse_zener.csv"), pyimr.simulate(reference_times(), config).radius_ratio)
-  measured("collapse Zener w/ IMRv2 Szero", f"max|dR|={worst:.2e}")
-  assert worst < 2e-4
-
-
-@pytest.mark.parametrize(
-  "label,material_factory,reference_file",
-  [("Oldroyd-B", oldroyd_b, "ref_coupled_oldb.csv"), ("NHKV", lambda: NHKV, "ref_coupled_nhkv.csv")],
-  ids=["oldroyd-b", "nhkv"],
-)
-def test_coupled_without_precursor(label, material_factory, reference_file, measured):
-  config = pyimr.SimulationConfig(R0=R0, Req=REQ, material=material_factory(), **_FULL)
-  computed = pyimr.simulate(reference_times(), config).radius_ratio
-  upstream = reference(reference_file)
-  worst, typical = deviation(upstream, computed), median_deviation(upstream, computed)
-  measured(f"coupled {label}", f"max|dR|={worst:.2e}  median={typical:.2e}")
-  assert worst < _PINNED_TOLERANCE
-  assert typical < _median_bound(f"coupled {label}")
-
-
 def test_memoryless_collapse_is_refused():
   """PyIMR refuses collapse without memory; IMRv2 accepts the flag and"""
   with pytest.raises(ValueError):
     pyimr.simulate(
       reference_times(), pyimr.SimulationConfig(R0=R0, Req=REQ, material=NHKV, collapse=pyimr.CollapseInitialization(), **_FULL)
     )
-
-
-def test_masstrans_diverges_from_upstream_by_the_kirchhoff_correction(measured):
-  """Bounded, so a future regression cannot hide inside an expected divergence."""
-  options: dict[str, Any] = dict(bubtherm=1, vapor=1, masstrans=1, Nt=25, thermal="fd")
-  computed = solve_radius(reference_times(), NHKV, **options)
-  upstream = reference("ref_masstrans.csv")
-  worst, typical = deviation(upstream, computed), median_deviation(upstream, computed)
-  measured("masstrans vs upstream (#75)", f"max|dR|={worst:.2e}  median={typical:.2e}")
-  assert worst < 1e-3, "divergence from upstream grew beyond the Kirchhoff correction"
-  assert typical > 1e-5, "no divergence at all -- is the correction still applied?"
 
 
 @pytest.fixture(scope="module")

@@ -130,6 +130,43 @@ field is on, which is why the symptom does not present as ordinary stiffness and
 why raising `max_steps` does not help. `Nt = 15` and `Nt = 25` agree to within 4 %
 on every record; `Nt = 7` does not agree with either.
 
+### Points needed at a violent collapse
+
+No air crosses the wall, so its mass measures the error directly. For `R0` = 225 um,
+`Req` = 37.5 um, `keller-miksis`, `masstrans=1` and a cold wall, the drift at the first collapse,
+where it is worst, is
+
+| `Nt` | finite difference | spectral |
+|---:|---:|---:|
+| 25 | 83% | 2.7% |
+| 40 | | 0.65% |
+| 50 | 44% | |
+| 60 | | 0.13% |
+| 100 | 23% | |
+| 200 | 11% | |
+| 400 | 5.5% | |
+| 800 | 2.5% | |
+
+For 1%, use spectral with `Nt = 40`. Finite difference would need well over 800. It is a
+second-order scheme, and shows it when the collapse is gentle (`Req = R0/1.5`: 0.33% at
+`Nt = 50`, 0.09% at 100). At this collapse the thermal layer against the wall is 0.005 of the
+radius thick, less than one cell at `Nt = 200`, so halving the cell only halves the error. The
+Chebyshev nodes crowd against the wall, and at `Nt = 25` the last cell is already half that.
+Much of the drift is recovered once the layer thickens again: at the end of the spectral
+`Nt = 25` run 0.4% is left. The minimum radius is far less sensitive.
+
+With a warm wall the liquid needs points too. The peak gas temperature approaches the same value
+with both schemes, from below:
+
+| | `Mt` = 24 | 48 to 50 | 100 | 400 |
+|---|---:|---:|---:|---:|
+| spectral, `Nt = 25` | 5543 K | 5677 K | | |
+| finite difference, `Nt = 100` | 4387 K | 4987 K | 5341 K | 5602 K |
+
+Spectral at `Nt = 40`, `Mt = 80` gives 5682 K, and finite difference at `Nt = Mt = 400` gives
+5634 K. Ask for output times close together at the collapse: every 0.1 us misses the peak by
+2000 K.
+
 > Earlier revisions of this section recommended `thermal="fd"` for the coupled
 > model, on the grounds that spectral "does not converge" there — the
 > `Giesekus(mobility=0)` to `Oldroyd-B` reduction limit sat at `1.4e-02` and

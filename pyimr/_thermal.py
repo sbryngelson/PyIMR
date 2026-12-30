@@ -6,8 +6,8 @@ import numpy as np
 from scipy.optimize import brentq
 
 from ._arrays import at_set
-from ._materials import InstantaneousMaterial, NoStress, QuadraticKelvinVoigt
-from ._stress import _elastic_integrand, _viscosity_and_tangent
+from ._materials import InstantaneousMaterial, NoStress, RelaxingMaterial
+from ._stress import _elastic_integrand, _law_from_groups, _viscosity_and_tangent
 
 __all__ = [
   "_GAM_TAIT",
@@ -84,39 +84,41 @@ def _far_field_singular_index(xi) -> int:
     raise ValueError(f"medium grid singularity must be the far-field node alone: xi + 1 == 0 at {singular.tolist()} of {values.size} nodes")
   return int(singular[0])
 
+def _elastic_heating(law, p, R, strain_rate, yT, yT3, *, xp=np):
+  """`tau:grad(u)` of an elastic law at each medium node, over `Br`."""
+  reference_radius = xp.cbrt(xp.maximum(R**3 * (yT3[:-1] - 1.0) + p["req"] ** 3, 1e-30))
+  stretch = at_set(xp.ones_like(yT), slice(None, -1), R * yT[:-1] / reference_radius)
+  integrand = _elastic_integrand(_law_from_groups(law, p, "el"), stretch, p["P8"], xp=xp)
+  stress_difference = 0.5 * integrand * stretch * (stretch**3 - 1.0)
+  return -2.0 * strain_rate * stress_difference
+
 def _instantaneous_dissipation(material, p, R, Rd, yT, yT3, iyT3, *, xp=np):
   strain_rate = Rd / R * iyT3
   heating = xp.zeros_like(yT)
-  if material.elastic is not None:
-    reference_radius = xp.cbrt(xp.maximum(R**3 * (yT3[:-1] - 1.0) + p["req"] ** 3, 1e-30))
-    stretch = at_set(xp.ones_like(yT), slice(None, -1), R * yT[:-1] / reference_radius)
-    integrand = _elastic_integrand(material.elastic, stretch, p["P8"], xp=xp)
-    stress_difference = 0.5 * integrand * stretch * (stretch**3 - 1.0)
-    heating -= 2.0 * strain_rate * stress_difference
+  if material.elastic is not None: heating += _elastic_heating(material.elastic, p, R, strain_rate, yT, yT3, xp=xp)
   if material.viscous is not None:
     shear_rate = 2.0 * xp.sqrt(3.0) * abs(strain_rate) / p["t0"]
-    viscosity, _ = _viscosity_and_tangent(material.viscous, shear_rate, xp=xp)
+    viscosity, _ = _viscosity_and_tangent(_law_from_groups(material.viscous, p, "vi"), shear_rate, xp=xp)
     heating += 12.0 * viscosity / p["viscosity_scale"] * strain_rate**2
   return p["Br"] * heating
 
 def _dissipation(material, p, R, Rd, yT, yT2, yT3, iyT3, iyT4, iyT6, *, xp=np):
-  """Medium heating for the closed-form materials."""
-  Ca, Re8, Br, ax = p["Ca"], p["Re8"], p["Br"], p["alphax"]
+  """Medium heating for the closed-form materials, a memory taken at its quasi-steady value."""
+  if isinstance(material, InstantaneousMaterial): return _instantaneous_dissipation(material, p, R, Rd, yT, yT3, iyT3, xp=xp)
+  if isinstance(material, NoStress): return xp.zeros_like(yT)
+  Ca, Re8, Br = p["Ca"], p["Re8"], p["Br"]
+  viscous = 12.0 * (Br / Re8) * (Rd / R) ** 2 * iyT6
+  if isinstance(material, RelaxingMaterial): return viscous + Br * _elastic_heating(material.elastic, p, R, Rd / R * iyT3, yT, yT3, xp=xp)
   Rst = p["req"] / R
   inner = slice(0, -1)
   x2 = (yT3[inner] - 1.0 + Rst**3) ** (2.0 / 3.0)
   ix2 = 1.0 / x2
   x4 = x2**2
-  base = at_set(
-    xp.zeros_like(yT), inner,
-    12.0 * (Br / Re8) * (Rd / R) ** 2 * iyT6[inner] + 2.0 * Br / Ca * iyT3[inner] * (Rd / R) * (yT2[inner] * ix2 - iyT4[inner] * x4),
-  )
-  if isinstance(material, InstantaneousMaterial): return _instantaneous_dissipation(material, p, R, Rd, yT, yT3, iyT3, xp=xp)
-  if isinstance(material, NoStress): return xp.zeros_like(yT)
-  if isinstance(material, QuadraticKelvinVoigt):
-    stiffening = at_set(xp.ones_like(yT), inner, 1.0 + ax * (x4 * iyT4[inner] + 2.0 * yT2[inner] * ix2 - 3.0))
-    return base * stiffening
-  return base
+  elastic = 2.0 * Br / Ca * iyT3[inner] * (Rd / R) * (yT2[inner] * ix2 - iyT4[inner] * x4)
+  # `dW/dI1` over its neo-Hookean value, 1 for the laws that do not stiffen. Only the spring stiffens, not the dashpot
+  invariant_offset = x4 * iyT4[inner] + 2.0 * yT2[inner] * ix2 - 3.0
+  elastic = elastic * (1.0 + p["alphax"] * invariant_offset + 6.0 * p["cubicx"] * invariant_offset**2)
+  return viscous + at_set(xp.zeros_like(yT), inner, elastic)
 
 def _distributed_dissipation(state, prepared, p, R, Rd, yT, iyT3, *, xp=np):
   points = prepared.reference_radius.size

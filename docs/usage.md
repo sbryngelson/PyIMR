@@ -23,6 +23,11 @@ configurations also return gas and liquid temperature fields and, when enabled,
 vapor mass fraction. Materials with memory expose their internal stress state.
 Inactive fields are `None`.
 
+The bubble starts at `R0` at t = 0. `t` only says when to report it, so a record
+whose first frames are missing keeps its own times and need not include zero.
+`solve_from`, `solve_ensemble` and `state_tangents` take a state instead, and
+that state holds at the first time given.
+
 Unsupported option values and inconsistent thermal/mass-transfer combinations
 fail during configuration. Integration failures and material-domain violations
 raise `SimulationError`.
@@ -253,14 +258,41 @@ attribute paths, and a candidate's axes need not be material fields at all --- `
 a ratio of two of them. It returns the distinct modes it found, not only the winner, because
 the expansion is about one mode and the evidence is over all of them; sum with `logsumexp`
 over `fit.modes`. Check `fit.failure_fraction` --- near one, the search spent its budget
-somewhere the material will not integrate and the result is not a fit --- and note that the
-differenced Jacobian costs `p + 1` solves an iteration, so an under-converged search reports
-a `chi_squared` worse than the truth's rather than announcing itself.
+somewhere the material will not integrate and the result is not a fit --- and note that an
+under-converged search reports a `chi_squared` worse than the truth's rather than announcing
+itself. `max_evaluations` limits the trial points of each start and leaves the Jacobian out, so
+a start can cost `(p + 1) * max_evaluations` solves; `fit.evaluations` counts them all.
 
-It costs `1 + 2*dimension` solves. The Jacobian is differenced in the *unit*
-coordinates the prior is uniform on, which is both where the Occam factor has to
-be measured and what lets it handle candidates whose axes are not material fields
--- `qSLS2` has `tau_ratio`, a ratio of two of them, and `oldroydb` likewise.
+The `p` solves that difference each Jacobian are independent. Build `solve` as a `ForwardModel`
+and `fit_candidate` takes them in one batch:
+
+```python
+from pyimr.selection import ForwardModel
+
+def configure(material, config):
+    # `config` holds the candidate's configuration axes, such as `req_scale`
+    return pyimr.SimulationConfig(R0, Req * config.get("req_scale", 1.0), material,
+                                  dynamics="keller-miksis", max_steps=50_000)
+
+solve = ForwardModel(times, configure)
+fit = fit_candidate(candidate, solve, observed, deviation)
+```
+
+It is an ordinary `solve` everywhere else, returning `(radius, stress)`, or `None` where the
+material will not integrate. A plain function still works and is called once per solve. Whole fits
+ran about 1.5 times as fast on the mechanical path. Bubble thermal, distributed stress
+(`giesekus`, `ptt`) and `ogden` gain nothing: `simulate_batch`, which does the work, solves those
+one at a time.
+
+Where the search converges, the batched fit agrees with the unbatched one to about eight digits in
+`chi_squared`. Some searches do not repeat that closely with or without batching, `qSLS2`,
+`qSLSthin` and `carreau` among them: a change in the last digit of a parameter can end them in
+another basin. Use more starts there, and compare `fit.modes` rather than one endpoint.
+
+`candidate_log_evidence` costs `1 + 2*dimension` solves. Its Jacobian is differenced in the
+*unit* coordinates the prior is uniform on, which is both where the Occam factor has to be
+measured and what lets it handle candidates whose axes are not material fields --- `qSLS2` has
+`tau_ratio`, a ratio of two of them, and `oldroydb` likewise.
 
 ### The forward operator is a model choice too
 
@@ -397,12 +429,19 @@ certifies it, and it is finite when `M` is singular, so a design that cannot
 determine every parameter scores low rather than `-inf`.
 
 ```python
+from pyimr.design import UNIFORM_VARIANCE
 from pyimr.gain import Question, expected_gain, gain_criterion
 
+standardised = UNIFORM_VARIANCE * np.array(matrices)         # unit-box parameters -> unit prior variance
 questions = [Question("modulus", (0,)), Question("viscosity", (1,), weight=0.5)]
-expected_gain(matrices[0], questions).per_question           # nats, unweighted
-measure = optimal_measure(np.array(matrices), criterion=gain_criterion(questions))
+expected_gain(standardised[0], questions).per_question       # nats, unweighted
+measure = optimal_measure(standardised, criterion=gain_criterion(questions))
 ```
+
+The scaling matters. `design_information` works in the unit box, where a uniform
+prior has variance 1/12. Without it every question about one parameter reads up
+to `(1/2) log 12 = 1.24` nats too high. `optimal_measure` on `log det` alone does
+not need it, since the scale only adds a constant.
 
 Nats say how much a batch teaches, not whether it settles anything.
 `runs_to_settle` inverts the Gaussian-linear Bayes factor distribution to say

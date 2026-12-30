@@ -353,3 +353,27 @@ def test_costs_are_validated():
       budgeted_measure(matrices, bad)
   with pytest.raises(ValueError, match="costs"):
     budgeted_measure(matrices, [1.0, 1.0, 1.0])
+
+
+def _nearly_confounded(seed, apart):
+  """Eight candidates whose third parameter repeats the first two, up to `apart`."""
+  draw = np.random.default_rng(seed)
+  jacobian = 10.0 * draw.normal(size=(8, 6, 2))
+  third = jacobian @ draw.normal(size=(2, 1)) + 10.0 * apart * draw.normal(size=(8, 6, 1))
+  jacobian = np.concatenate([jacobian, third], axis=2)
+  return np.einsum("coi,coj->cij", jacobian, jacobian)
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_confounded_parameters_are_refused_however_the_determinant_rounds(seed):
+  """The determinant of a singular matrix rounds to a small number of either sign, and half passed the check."""
+  with pytest.raises(ValueError, match="singular"):
+    optimal_measure(_nearly_confounded(seed, 0.0), iterations=50)
+
+
+@pytest.mark.parametrize("search", [optimal_measure, lambda matrices, **kw: constrained_measure(matrices, 5, **kw).measure])
+def test_a_certificate_claims_no_more_than_roundoff_can_support(search):
+  """The gap is never negative in exact arithmetic. Inverting an ill-conditioned average made it so, and certified it."""
+  close, far = _nearly_confounded(0, 1e-7), _nearly_confounded(0, 1e-3)
+  assert not search(close, iterations=2000).certified
+  assert search(far, iterations=20_000).certified

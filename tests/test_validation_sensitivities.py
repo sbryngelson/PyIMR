@@ -106,3 +106,29 @@ def test_distributed_memory_sensitivities_match_centered_differences(build, knob
     error = np.abs(getattr(traced, field)[:, 0] - centered).max() / np.abs(centered).max()
     measured(f"{build.__name__} {quadrature} d{field}/d{knob}", f"{error:.2e}")
     assert error < 1e-4
+
+
+@pytest.mark.parametrize("samples", [31, 32])
+def test_composed_material_stress_is_formed_one_time_at_a_time(samples):
+  """The elastic quadrature has 32 nodes: any other number of times raised, and 32 were mixed with them."""
+  material = pyimr.InstantaneousMaterial(elastic=pyimr.NeoHookean(2500.0), viscous=pyimr.Newtonian(0.1))
+  config = pyimr.SimulationConfig(R0=R0, Req=REQ, material=material, dynamics="keller-miksis", rtol=1e-9, atol=1e-11)
+  times, step = np.linspace(0.0, 60e-6, samples), 1e-10
+  problem = pyimr.prepare(config)
+  stress = pyimr.simulate(times, config).stress_integral_pa
+  traced = problem.solve_with_sensitivities(times, ["R0"])
+  np.testing.assert_allclose(problem.solve_sweep(times, ["R0"], [[R0]]).stress_integral_pa[0], stress, rtol=1e-6, atol=1e-3)
+  above, below = (pyimr.simulate(times, replace(config, R0=R0 + sign * step)).stress_integral_pa for sign in (1.0, -1.0))
+  centered = (above - below) / (2.0 * step)
+  assert np.abs(traced.stress_integral_pa[:, 0] - centered).max() < 1e-4 * np.abs(centered).max()
+
+
+def test_a_bubble_with_no_stress_can_be_differentiated():
+  """Its stress is a bare zero, which could not be stacked beside the histories."""
+  config = pyimr.SimulationConfig(R0=R0, Req=REQ, material=pyimr.NoStress(), dynamics="keller-miksis", rtol=1e-9, atol=1e-11)
+  times, step = np.linspace(0.0, 60e-6, 41), 1e-10
+  traced = pyimr.prepare(config).solve_with_sensitivities(times, ["R0"])
+  above, below = (pyimr.simulate(times, replace(config, R0=R0 + sign * step)).radius_m for sign in (1.0, -1.0))
+  centered = (above - below) / (2.0 * step)
+  assert np.abs(traced.radius_m[:, 0] - centered).max() < 1e-3 * np.abs(centered).max()
+  assert not np.any(traced.stress_integral_pa)

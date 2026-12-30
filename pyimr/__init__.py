@@ -68,6 +68,7 @@ __all__ = [
   "operator_name",
   "prepare",
   "simulate",
+  "simulate_batch",
   "simulate_with_sensitivities",
 ]
 
@@ -209,5 +210,6 @@ from ._solver import (  # noqa: F401
   _thermal_outputs,
   _validate_state,
   simulate,
+  simulate_batch,
   simulate_with_sensitivities,
 )

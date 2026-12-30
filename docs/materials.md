@@ -225,8 +225,9 @@ substantially smaller and faster.
 
 ## Collapse-state shooting
 
-Memory materials can initialize from a resolved equilibrium-to-maximum-radius
-precursor rather than an assumed unstressed state:
+`Zener`, `QuadraticZener`, `OldroydB`, `Giesekus` and `LinearPTT` can initialize from
+a resolved equilibrium-to-maximum-radius precursor rather than an assumed unstressed
+state:
 
 ```python
 from pyimr import CollapseInitialization
@@ -245,6 +246,9 @@ the complete memory state at the maximum. `CollapseStats` records the root,
 achieved maximum, integration work, and immutable stress state. Sensitivities
 differentiate the event time and shooting root implicitly. Oldroyd-B and
 distributed Giesekus/PTT states use the same mechanism; the Zener precursor
-retains the upstream IMRv2 formulation.
+retains the upstream IMRv2 formulation. That is not the law `Zener` then solves: it adds
+the relaxing stress to the spring instead of relaxing the total, and ignores the
+retardation time. For the example above it starts from a stress of -0.171, against -0.033
+for `QuadraticZener` at zero stiffening, which is the same material.
 
 [Back to the README](../README.md)

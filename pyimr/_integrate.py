@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ._config import SolverStats
 from ._materials import (
   Giesekus,
   InstantaneousMaterial,
@@ -21,7 +22,7 @@ from ._materials import (
 )
 
 
-__all__ = ["THROUGH_GROUPS", "integrate", "shares_one_program"]
+__all__ = ["THROUGH_GROUPS", "integrate", "integrate_batch", "program_key", "shares_one_program"]
 
 # Materials whose fields reach the solve ONLY through the nondimensional groups, so the
 # compiled program can be keyed by type and a whole parameter sweep compiles once (#163).
@@ -47,9 +48,9 @@ THROUGH_GROUPS = (
   OldroydB, LinearMaxwell, Giesekus, LinearPTT,
 )
 
-def integrate(rhs, times, initial, *, args, rtol, atol, failure, label="", max_step=None, config=None):
-  """Run `rhs` over `times`, returning `(states, stats)` and raising on failure."""
-  from ._jax import _content_key, integrate_jax
+def program_key(times, initial, *, args, rtol, atol, label="", max_step=None, config=None):
+  """What a compiled program depends on. Two solves with equal keys can share one."""
+  from ._jax import _content_key
 
   # The nondimensional groups are passed to the compiled program rather than baked into
   # it, so their VALUES must not appear here -- that is what made every distinct parameter
@@ -62,17 +63,16 @@ def integrate(rhs, times, initial, *, args, rtol, atol, failure, label="", max_s
   # so those keep a full content key.
   material = args.material
   if isinstance(material, THROUGH_GROUPS): material_key = type(material).__name__
-  elif isinstance(material, InstantaneousMaterial) and shares_one_program(material) and not args.medtherm:
+  elif isinstance(material, InstantaneousMaterial) and shares_one_program(material):
     # the laws' numbers travel in `p`; only their TYPES and the quadrature size, which
-    # sets array shapes, still have to key the program (#196). Not with a heated medium:
-    # `_instantaneous_dissipation` reads the law's own fields, which are then baked in.
+    # sets array shapes, still have to key the program (#196)
     material_key = (
       "InstantaneousMaterial", type(material.elastic).__name__, type(material.viscous).__name__,
       material.quadrature_points,
     )
   else: material_key = _content_key(material)
   groups = args.p
-  key = (
+  return (
     tuple(sorted(groups)), groups["wave_type"], material_key, _content_key(args._replace(p=None, material=None)),
     len(times), float(times[0]), float(times[-1]), np.shape(initial), rtol, atol, label, max_step,
     # static to the compiled program, so they key it: the guards are baked in as events, and
@@ -81,7 +81,32 @@ def integrate(rhs, times, initial, *, args, rtol, atol, failure, label="", max_s
     None if config is None else config.min_radius_ratio,
     None if config is None else config.max_wall_mach,
   )
+
+def integrate(rhs, times, initial, *, args, rtol, atol, failure, label="", max_step=None, config=None, begin=None) -> tuple[np.ndarray, SolverStats]:
+  """Run `rhs` over `times`, returning `(states, stats)` and raising on failure.
+
+  `initial` holds at `begin`, or at the first of `times` when that is not given.
+  """
+  from ._jax import integrate_jax
+
+  key = program_key(times, initial, args=args, rtol=rtol, atol=atol, label=label, max_step=max_step, config=config)
   return integrate_jax(
     rhs, times, initial, args=args, rtol=rtol, atol=atol, failure=failure, label=label, max_step=max_step,
-    cache_key=key, config=config
+    cache_key=key, config=config, begin=begin
+  )
+
+def integrate_batch(
+  rhs, times, initials, *, args, groups, rtol, atol, label="", max_step=None, config=None, begin=None
+) -> list[tuple[np.ndarray, SolverStats]]:
+  """`integrate` for members whose `program_key` agrees: `(states, stats)` for each, none raised.
+
+  `args` is any one member's; `groups` is every member's `p`, which with `initials` is all
+  that may differ between them.
+  """
+  from ._jax import integrate_jax
+
+  key = program_key(times, initials[0], args=args, rtol=rtol, atol=atol, label=label, max_step=max_step, config=config)
+  return integrate_jax(
+    rhs, times, initials, args=args, rtol=rtol, atol=atol, failure="", label=label, max_step=max_step,
+    cache_key=(*key, "batch"), config=config, groups=groups, begin=begin
   )

@@ -214,3 +214,12 @@ def test_a_residual_with_no_admissible_root_says_so():
   """The raise is the alternative to returning a mass fraction outside `(0, 1)`,"""
   with pytest.raises(RuntimeError, match=r"no admissible wall vapour fraction.*residual"):
     _thermal._bracketed_root(lambda kv: 1.0 + kv)
+@pytest.mark.parametrize("pressure", (None, 20000.0))
+def test_a_vapour_bubble_starts_saturated_at_its_own_pressure(pressure):
+  """Every node starts at T8 and the starting pressure, so all of them hold the wall's equilibrium vapour fraction."""
+  config = pyimr.SimulationConfig(R0=R0, Req=REQ, material=NHKV, bubtherm=1, masstrans=1, vapor=1, Nt=9,
+                                  initial=pyimr.InitialState(internal_pressure_pa=pressure))
+  problem = pyimr.prepare(config)
+  p = problem.parameters
+  expected = _thermal._kv_of_T(1.0, p["Pb"], p["T8"], p["Rv_star"] / p["Rg_star"], p["P8"])
+  np.testing.assert_allclose(problem.initial_state[problem.layout.vapor_fraction], expected, rtol=1e-12)

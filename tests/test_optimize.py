@@ -182,3 +182,10 @@ def test_the_reported_best_is_not_inflated_by_noise(measured):
   measured("reported-value bias", f"mean={gaps.mean():+.4f} at sigma={sigma}, positive in {(gaps > 0).sum()}/10")
   assert abs(gaps.mean()) < 0.5 * sigma, f"reported value is biased by {gaps.mean():+.4f}"
   assert 2 <= (gaps > 0).sum() <= 8, "a one-sided error is a bias, not noise"
+
+
+@pytest.mark.parametrize("score", [(1.0, np.inf), (1.0, np.nan), (1.0, -0.1), np.nan, (np.inf, 0.1)])
+def test_an_evaluation_without_a_finite_value_and_error_is_refused(score):
+  """An infinite error, as from an information gain of one draw, flattened the surrogate: the first point always won."""
+  with pytest.raises(ValueError, match="finite"):
+    bayesian_maximize(lambda point: score, [(0.0, 1.0)], evaluations=6, initial=3)

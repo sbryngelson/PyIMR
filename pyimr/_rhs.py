@@ -95,7 +95,13 @@ def _rhs(
   distributed_stress=None,
   *,
   xp=np,
+  inertia_only=False,
 ):
+  """`dy/dt`, or with `inertia_only` just the factor `Rddot` is divided by.
+
+  That factor comes back relative to its value at a wall at rest, so it is 1 there and 0
+  where the equation is singular. `None` for the forms that have no such division.
+  """
   R = xp.maximum(y[0], 1e-8)
   Rd = y[1]
   Pv = p["Pv"]
@@ -201,6 +207,7 @@ def _rhs(
     Cs = p["Cstar"]
     num = (1 + Rd / Cs) * (P - 1 - Pf8 - iWe / R + S) + R / Cs * (Pdot + iWe * Rd / R**2 + Sdot - Pf8dot) - 1.5 * (1 - Rd / (3 * Cs)) * Rd**2
     den = (1 - Rd / Cs) * R + acceleration_coefficient / Cs
+    if inertia_only: return den / (R + acceleration_coefficient / Cs)
     Rdd = num / den
   # One equation, reached nine ways. Prosperetti & Lezzi (1986) eq. 17 is a one-parameter
   # family in `lam`, first order in the wall Mach number,
@@ -243,6 +250,7 @@ def _rhs(
       num = ((1 + (1.0 - lam) * M) * (hB - Pf8) + R / Cs * enthalpy_rate
              - 1.5 * (1 - (3.0 * lam + 1.0) / 3.0 * M) * Rd**2)
       den = (1 - (lam + 1.0) * M) * R + acceleration_coefficient * hH / Cs
+      if inertia_only: return den / (R + acceleration_coefficient * hH / Cs)
       Rdd = num / den
     else:
       # Lezzi & Prosperetti (1987) eq. 8.7, at their own recommended (lambda, theta):
@@ -276,6 +284,7 @@ def _rhs(
       Rdd = constant / xp.where(xp.abs(q) < 1e-300, 1e-300, q)
   else:
     raise ValueError(f"radial={radial} not supported")
+  if inertia_only: return None
   if distributed_stress is None:
     out = [Rd, Rdd]
     if thetadot is not None:

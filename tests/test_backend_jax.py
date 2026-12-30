@@ -332,7 +332,7 @@ def test_the_rhs_argument_names_match_the_rhs_signature():
 
   parameters = list(inspect.signature(_rhs).parameters)
   assert parameters[:2] == ["tn", "y"], "the state arguments come first"
-  positional = [name for name in parameters[2:] if name != "xp"]
+  positional = [name for name in parameters[2:] if name not in ("xp", "inertia_only")]
   assert positional == list(RhsArgs._fields), f"{positional} != {list(RhsArgs._fields)}"
 
 

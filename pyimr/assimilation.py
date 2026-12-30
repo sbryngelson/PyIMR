@@ -193,6 +193,9 @@ def four_dvar(problem, times, observations, operator, noise, background, backgro
   from scipy.optimize import minimize
 
   start = np.asarray(background, dtype=float)
+  # Outside the guard below: a bad argument, or a background that will not integrate, fails at
+  # every state, and an infinite cost with no gradient reads to the optimiser as convergence.
+  variational_cost(problem, times, start, observations, operator, noise, background, background_precision)
 
   def objective(state):
     # A line search will propose states the solver cannot integrate. That is a fact about

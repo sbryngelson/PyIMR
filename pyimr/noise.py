@@ -102,21 +102,31 @@ def whitening(times, deviation, correlation_time=None):
 
 
 def correlation_time_from(residual, times):
-  """The `tau` whose AR(1) lag-one matches these residuals: `tau = -dt / log(rho)`.
+  """`(tau, rho)`: the lag-one correlation of these residuals and the `tau` that matches it.
 
-  Estimated from the fit's own residual rather than assumed, and `inf` when the residuals
-  show no positive correlation -- in which case the independent likelihood was right.
+  `tau` solves `mean(exp(-dt / tau)) = rho` over the sample spacings, which is
+  `-dt / log(rho)` when they are even. Estimated from the fit's own residual rather than
+  assumed, and `inf` when the residuals show no positive correlation -- in which case the
+  independent likelihood was right.
   """
   values = finite_array("residual", residual).ravel()
   moment = finite_array("times", times).ravel()
   if values.size < 8: raise ValueError("at least 8 residuals are needed")
+  if moment.size != values.size: raise ValueError(f"times has {moment.size} samples for {values.size} residuals")
+  spacing = np.diff(moment)
+  if np.any(spacing <= 0.0): raise ValueError("times must be increasing")
   centred = values - values.mean()
   variance = float(centred @ centred)
   if variance <= 0.0: raise ValueError("residuals are constant")
   rho = float(centred[:-1] @ centred[1:]) / variance
   if rho <= 0.0: return float("inf"), rho
-  spacing = float(np.median(np.diff(moment)))
-  return -spacing / np.log(rho), rho
+  # one `dt` cannot stand for uneven spacings; each end of the bracket is the answer if they were
+  # all the smallest or all the largest
+  low, high = -float(spacing.min()) / np.log(rho), -float(spacing.max()) / np.log(rho)
+  if high - low <= 1e-9 * high: return 0.5 * (low + high), rho
+  from scipy.optimize import brentq
+  matched = brentq(lambda tau: float(np.mean(np.exp(-spacing / tau))) - rho, low, high, xtol=1e-12 * high)
+  return float(np.asarray(matched)), rho
 
 def characteristic_time(maximum_radius, *, density=WATER_DENSITY, ambient_pressure=ATMOSPHERIC_PRESSURE):
   """Inertial collapse time `R_max sqrt(rho / p_inf)` -- the usual nondimensionalization.

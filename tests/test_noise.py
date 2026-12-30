@@ -338,6 +338,30 @@ def test_whitening_recovers_unit_residuals_from_correlated_noise():
   assert np.std(whitening(times, spread, tau).apply(observed)) == pytest.approx(1.0, abs=0.1)
 
 
+@pytest.mark.parametrize("times", [
+  np.linspace(0.0, 400.0, 2001),
+  np.cumsum(np.geomspace(0.02, 2.0, 2000)),
+  np.concatenate([np.arange(0.0, 20.0, 0.02), np.arange(20.0, 1020.0, 1.0)]),
+], ids=["even", "graded", "two frame rates"])
+def test_the_correlation_time_is_recovered_from_uneven_samples(times, measured):
+  """The median spacing stood for all of them and gave 0.59 and 0.05 on the uneven grids here."""
+  from pyimr.noise import correlation_time_from, whitening
+
+  factor = whitening(times, 1.0, 1.0).factor
+  rng = np.random.default_rng(0)
+  estimates = [correlation_time_from(factor @ rng.standard_normal(times.size), times)[0] for _ in range(60)]
+  measured("correlation time, truth 1", f"median {np.median(estimates):.3f}, scatter {np.std(estimates):.3f}")
+  assert np.median(estimates) == pytest.approx(1.0, abs=0.1)
+
+
+def test_the_correlation_time_refuses_times_it_cannot_use():
+  from pyimr.noise import correlation_time_from
+
+  wave, times = np.sin(np.linspace(0.0, 4.0, 50)), np.linspace(0.0, 1.0, 50)
+  with pytest.raises(ValueError, match="increasing"): correlation_time_from(wave, times[::-1])
+  with pytest.raises(ValueError, match="50 residuals"): correlation_time_from(wave, times[:-1])
+
+
 def test_correlation_deflates_smooth_differences_and_amplifies_rough_ones():
   """Why every margin in the study falls: it is the SHAPE of the difference that decides.
 

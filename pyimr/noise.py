@@ -602,7 +602,10 @@ def enrichment_overlap(identifiable, jacobian, directions, *, one_sided=True):
   size = float(np.linalg.norm(left))
   if size <= 0.0: raise ValueError("the identifiable discrepancy is zero; nothing to explain")
 
-  basis, _ = np.linalg.qr(matrix)                 # an orthonormal basis for what refitting absorbs
+  # An orthonormal basis for what refitting absorbs. SVD with a rank cut, not QR: for a column
+  # that is zero or repeats another, QR adds an arbitrary direction that no parameter reaches.
+  basis, spread, _ = np.linalg.svd(matrix, full_matrices=False)
+  basis = basis[:, spread > max(matrix.shape) * np.finfo(float).eps * spread[0]]
   overlap, reachable, surviving = {}, {}, []
   for name, direction in directions.items():
     column = finite_array(f"direction {name!r}", direction).ravel()

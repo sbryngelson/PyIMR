@@ -525,6 +525,19 @@ def test_a_candidate_the_existing_parameters_reproduce_explains_nothing():
   assert got.joint == pytest.approx(0.0, abs=1e-9)
 
 
+def test_a_parameter_the_data_cannot_see_absorbs_nothing():
+  """A zero or repeated Jacobian column adds nothing to the span, so it must not change a score."""
+  import numpy as np
+  from pyimr.noise import enrichment_overlap
+
+  jacobian, delta, spare = _orthonormal_setup(np.random.default_rng(1), samples=30)
+  directions = {"exact": delta, "mixed": 0.6 * delta + 0.8 * spare}
+  for extra in (np.zeros((30, 5)), jacobian[:, :1] * np.arange(1.0, 6.0)):
+    got = enrichment_overlap(delta, np.column_stack([jacobian, extra]), directions)
+    assert got.removable["exact"] == pytest.approx(1.0)
+    assert got.removable["mixed"] == pytest.approx(0.36)
+
+
 def test_candidates_proposing_the_same_curve_do_not_count_twice():
   """`joint` is the span, not the sum: two names for one direction remove it once."""
   import numpy as np

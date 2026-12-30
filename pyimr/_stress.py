@@ -382,7 +382,8 @@ def _distributed_stress(material, prepared, p, R, Rd, state, need_rate, *, xp=np
       -hoop_stress / p["De"] + 2.0 * strain_rate * hoop_stress - nonlinear_scale * hoop_stress**2 + 2.0 * polymer_viscosity * strain_rate / p["De"]
     )
   else:
-    nonlinear_scale = p["nlx"] / polymer_viscosity
+    # the trace over the polymer modulus `polymer_viscosity / De`; without `De` the law changes with bubble size
+    nonlinear_scale = p["nlx"] * p["De"] / polymer_viscosity
     trace_factor = 1.0 + nonlinear_scale * (radial_stress + 2.0 * hoop_stress)
     radial_rate = -trace_factor * radial_stress / p["De"] - 4.0 * strain_rate * radial_stress - 4.0 * polymer_viscosity * strain_rate / p["De"]
     hoop_rate = -trace_factor * hoop_stress / p["De"] + 2.0 * strain_rate * hoop_stress + 2.0 * polymer_viscosity * strain_rate / p["De"]
@@ -413,7 +414,12 @@ def _distributed_stress(material, prepared, p, R, Rd, state, need_rate, *, xp=np
 
 def _distributed_stress_integral(prepared, p, R, Rd, state, *, xp=np):
   points = prepared.reference_radius.size
-  radius = xp.cbrt(xp.maximum(prepared.reference_radius_cubed + R**3 - 1.0, 1e-30))
-  integrand = 2.0 * (state[:points] - state[points:]) / radius
-  polymer_integral = xp.trapezoid(integrand, radius)
+  radius_cubed = xp.maximum(prepared.reference_radius_cubed + R**3 - 1.0, 1e-30)
+  stress_difference = state[:points] - state[points:]
+  # the solver's own rule: a trapezoid over Gauss nodes reports a stress the solve never used
+  if prepared.weights is not None:
+    polymer_integral = 2.0 * xp.sum(prepared.weights * stress_difference / radius_cubed)
+  else:
+    radius = xp.cbrt(radius_cubed)
+    polymer_integral = xp.trapezoid(2.0 * stress_difference / radius, radius)
   return polymer_integral - 4.0 * p["LAM"] / p["Re8"] * Rd / R

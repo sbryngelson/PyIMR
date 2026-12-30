@@ -450,14 +450,18 @@ def separability(jacobian, differences, *, weights=None):
   # zero pivot: OpenBLAS on x86 happened to produce one, Accelerate on arm64 produced 1e-14
   # and a variance of 2.8e14 where the promise is `inf`. The null space is found at
   # `matrix_rank`'s tolerance instead, and a coordinate with a component in it is unidentified.
+  # Each column is scaled to unit length first, so that a small one is not mistaken for a dependent one.
   gram = _augmented_gram(material, columns, amplitude)
+  scale = np.sqrt(np.diag(gram))
+  scale = np.where(scale > 0.0, scale, 1.0)
+  gram = gram / np.outer(scale, scale)
   values, vectors = np.linalg.eigh(gram)
   tolerance = values.max() * gram.shape[0] * np.finfo(float).eps
   kept = values > tolerance
   null = vectors[count:, ~kept]
   unidentified = np.linalg.norm(null, axis=1) > np.sqrt(np.finfo(float).eps)
   pseudo = (vectors[:, kept] / values[kept]) @ vectors[:, kept].T
-  variance = np.where(unidentified, np.inf, np.diag(pseudo)[count:])
+  variance = np.where(unidentified, np.inf, np.diag(pseudo)[count:] / scale[count:]**2)
 
   # the span of the material, by rank: QR of a rank-deficient matrix returns extra columns outside it
   size = np.linalg.norm(material, axis=0)

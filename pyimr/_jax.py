@@ -124,6 +124,8 @@ _COMPILED: dict = {}
 _COMPILED_LIMIT = 192
 
 def _content_key(value):
+  # a JAX array too: its `repr` rounds to eight digits, which would give two values one key
+  if hasattr(value, "__array__") and not isinstance(value, np.generic): value = np.asarray(value)
   if isinstance(value, np.ndarray):
     return ("array", value.shape, str(value.dtype), value.tobytes())
   if isinstance(value, (str, bytes, bool, int, float, type(None))): return value

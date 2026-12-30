@@ -15,6 +15,10 @@ to PyIMR itself, so `version` exists to invalidate a directory by hand after one
 from __future__ import annotations
 
 import hashlib
+import os
+import uuid
+import zipfile
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -30,6 +34,7 @@ _ARRAYS = (
   "bubble_temperature_k", "medium_temperature_k", "vapor_mass_fraction", "stress_state",
   "stress_reference_radius_ratio",
 )
+_DAMAGED = (EOFError, KeyError, ValueError, zipfile.BadZipFile, zlib.error)  # what reading a cut-short or foreign file raises
 _STATS = ("backend", "success", "message", "nfev", "njev", "nlu", "elapsed_s")  # written generically, read explicitly so the types are checkable
 
 
@@ -61,20 +66,31 @@ class ResultStore:
     """
     path = self._path(times, config)
     failed = path.with_suffix(".failed")
-    if failed.exists():
+    if failed.exists() and (reason := failed.read_text()):
       self.hits += 1
-      raise SimulationError(failed.read_text())
+      raise SimulationError(reason)
     if path.exists():
-      self.hits += 1
-      return self._load(path, config)
+      try:
+        result = self._load(path, config)
+      except _DAMAGED: pass  # solved again below, and replaced
+      else:
+        self.hits += 1
+        return result
     self.misses += 1
     try:
       result = simulate(times, config)
     except SimulationError as error:
-      failed.write_text(str(error))
+      temporary = self._temporary(path)
+      temporary.write_text(str(error))
+      temporary.replace(failed)
       raise
     self._save(path, result)
     return result
+
+  @staticmethod
+  def _temporary(path) -> Path:
+    """A name no other writer has: processes sharing a study meet at the same entry."""
+    return path.with_name(f"{path.stem}.{os.getpid()}-{uuid.uuid4().hex}.partial.npz")
 
   def _save(self, path, result) -> None:
     payload = {name: np.asarray(getattr(result, name)) for name in _ARRAYS if getattr(result, name) is not None}
@@ -82,7 +98,7 @@ class ResultStore:
     # written beside then moved, so a killed run cannot leave a half-file that later reads
     # as a hit. The name must already end in `.npz`, since `savez` appends it otherwise and
     # the rename would then look for a file that was never written.
-    temporary = path.with_name(path.name + ".partial.npz")
+    temporary = self._temporary(path)
     # `payload`'s keys are ours, never numpy's own keyword arguments, which a splat cannot state
     np.savez_compressed(temporary, **payload)  # pyright: ignore[reportArgumentType]
     temporary.replace(path)

@@ -81,3 +81,48 @@ def test_clear_removes_the_entries(tmp_path):
   assert store.clear() == 1
   store.simulate(_TIMES, _config())
   assert store.misses == 2
+
+
+def test_two_writers_of_one_entry_do_not_disturb_each_other(tmp_path, monkeypatch):
+  """Workers on one study meet at the same key. They shared one partial file, so the second to finish raised."""
+  import pyimr.store as module
+
+  first, second = ResultStore(tmp_path), ResultStore(tmp_path)
+  result, path, write = pyimr.simulate(_TIMES, _config()), first._path(_TIMES, _config()), module.np.savez_compressed
+
+  def interrupted(target, **payload):
+    write(target, **payload)
+    monkeypatch.setattr(module.np, "savez_compressed", write)
+    second._save(path, result)  # the other process gets in between the write and the rename
+
+  monkeypatch.setattr(module.np, "savez_compressed", interrupted)
+  first._save(path, result)
+  assert [entry.name for entry in tmp_path.iterdir()] == [path.name]
+  np.testing.assert_array_equal(first.simulate(_TIMES, _config()).radius_ratio, result.radius_ratio)
+
+
+@pytest.mark.parametrize("damage", [lambda data: b"", lambda data: data[: len(data) // 2]], ids=["empty", "truncated"])
+def test_a_damaged_entry_is_solved_again_and_replaced(tmp_path, damage):
+  store = ResultStore(tmp_path)
+  expected, path = store.simulate(_TIMES, _config()).radius_ratio, store._path(_TIMES, _config())
+  path.write_bytes(damage(path.read_bytes()))
+  for _ in range(2): np.testing.assert_array_equal(store.simulate(_TIMES, _config()).radius_ratio, expected)
+  assert (store.hits, store.misses) == (1, 2)
+
+
+def test_a_failure_with_no_message_is_not_a_cached_failure(tmp_path):
+  """A run killed while recording a failure left an empty file, which read as a failure for good."""
+  store = ResultStore(tmp_path)
+  store._path(_TIMES, _config()).with_suffix(".failed").touch()
+  assert store.simulate(_TIMES, _config()).stats.success
+
+
+def test_a_jax_scalar_is_keyed_by_its_value(tmp_path):
+  """`repr` shows eight digits, so two radii a finite-difference step apart shared one entry, here and in memory."""
+  import jax.numpy as jnp
+
+  from pyimr._jax import _content_key, _jax
+
+  _jax()  # turns on 64-bit arrays
+  assert _content_key(jnp.asarray(_R0)) != _content_key(jnp.asarray(_R0 * (1.0 + 3e-9)))
+  assert _content_key(jnp.asarray(_R0)) == _content_key(jnp.asarray(_R0))

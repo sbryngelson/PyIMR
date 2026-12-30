@@ -108,16 +108,14 @@ def _dissipation(material, p, R, Rd, yT, yT2, yT3, iyT3, iyT4, iyT6, *, xp=np):
   x2 = (yT3[inner] - 1.0 + Rst**3) ** (2.0 / 3.0)
   ix2 = 1.0 / x2
   x4 = x2**2
-  base = at_set(
-    xp.zeros_like(yT), inner,
-    12.0 * (Br / Re8) * (Rd / R) ** 2 * iyT6[inner] + 2.0 * Br / Ca * iyT3[inner] * (Rd / R) * (yT2[inner] * ix2 - iyT4[inner] * x4),
-  )
   if isinstance(material, InstantaneousMaterial): return _instantaneous_dissipation(material, p, R, Rd, yT, yT3, iyT3, xp=xp)
   if isinstance(material, NoStress): return xp.zeros_like(yT)
+  viscous = 12.0 * (Br / Re8) * (Rd / R) ** 2 * iyT6[inner]
+  elastic = 2.0 * Br / Ca * iyT3[inner] * (Rd / R) * (yT2[inner] * ix2 - iyT4[inner] * x4)
   if isinstance(material, QuadraticKelvinVoigt):
-    stiffening = at_set(xp.ones_like(yT), inner, 1.0 + ax * (x4 * iyT4[inner] + 2.0 * yT2[inner] * ix2 - 3.0))
-    return base * stiffening
-  return base
+    # only the spring stiffens: the viscous heating is the Newtonian one
+    elastic = elastic * (1.0 + ax * (x4 * iyT4[inner] + 2.0 * yT2[inner] * ix2 - 3.0))
+  return at_set(xp.zeros_like(yT), inner, viscous + elastic)
 
 def _distributed_dissipation(state, prepared, p, R, Rd, yT, iyT3, *, xp=np):
   points = prepared.reference_radius.size

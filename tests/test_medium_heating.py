@@ -5,6 +5,7 @@ import pytest
 
 import pyimr
 from pyimr._integrate import shares_one_program
+from pyimr._stress import _stress
 from pyimr._thermal import _dissipation
 from _validation_support import R0, REQ
 
@@ -12,8 +13,8 @@ from _validation_support import R0, REQ
 STATES = ((0.4, -8.0), (0.4, 8.0), (0.7, 2.0))
 
 
-def _prepared(material, mt=9):
-  return pyimr.prepare(pyimr.SimulationConfig(R0, REQ, material, bubtherm=1, medtherm=1, Nt=5, Mt=mt))
+def _prepared(material):
+  return pyimr.prepare(pyimr.SimulationConfig(R0, REQ, material, bubtherm=1, medtherm=1, Nt=5, Mt=9))
 
 
 def _heating(material, problem, radius, velocity):
@@ -36,3 +37,39 @@ def test_a_shared_program_heats_with_the_material_it_is_given(first, second):
   problem = _prepared(second)
   for radius, velocity in STATES:
     np.testing.assert_allclose(_heating(first, problem, radius, velocity), _heating(second, problem, radius, velocity), rtol=1e-14)
+
+
+_KV = (2500.0, 0.1)
+_FAST = (*_KV, 1e-9)  # a memory this short sits at its quasi-steady value, which is what the closed forms heat with
+_WORK = {
+  "neo-Hookean Kelvin-Voigt": pyimr.NeoHookeanKelvinVoigt(*_KV),
+  "quadratic Kelvin-Voigt": pyimr.QuadraticKelvinVoigt(*_KV, stiffening=0.4),
+  "Zener": pyimr.Zener(*_FAST),
+  "instantaneous": pyimr.InstantaneousMaterial(pyimr.Gent(2500.0, 250.0), pyimr.Newtonian(0.1)),
+}
+
+
+def _quasi_steady_stress(material, problem, radius, velocity):
+  """The stress integral with the memory at rest, `dZ/dt = 0`. Every memory here is linear in its state."""
+  def at(memory): return _stress(material, problem.parameters, radius, velocity, memory, problem.instantaneous_material, False)
+  count = problem.layout.stress.stop - problem.layout.stress.start
+  if count == 0: return at(None)[0]
+  drift = np.asarray(at(np.zeros(count))[2])
+  response = np.stack([np.asarray(at(unit)[2]) - drift for unit in np.eye(count)], axis=1)
+  return at(np.linalg.solve(response, -drift))[0]
+
+
+@pytest.mark.parametrize("name", _WORK)
+def test_the_heat_is_the_work_of_the_stress(name):
+  """`int tau:grad(u) dV` over the liquid is `-4 pi R^2 Rdot S`, so the heating has to integrate to it."""
+  material = _WORK[name]
+  problem = _prepared(material)
+  p = problem.parameters
+  node, weight = np.polynomial.legendre.leggauss(80)
+  distance = 2.0 / (node + 1.0)  # r/R, from the wall to infinity
+  measure = weight * distance**2 * 2.0 / (node + 1.0) ** 2
+  y = np.append(distance, np.inf)  # the heating treats its last node as the far field
+  for radius, velocity in STATES:
+    heating = _dissipation(material, p, radius, velocity, y, y**2, y**3, y**-3, y**-4, y**-6)[:-1] / p["Br"]
+    work = -(radius**2) * velocity * _quasi_steady_stress(material, problem, radius, velocity)
+    assert radius**3 * np.dot(measure, heating) == pytest.approx(work, rel=1e-6)
